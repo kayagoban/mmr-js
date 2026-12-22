@@ -23,6 +23,13 @@ vectors (`vectors/forge-vectors.json`, 11 widths including the awkward 5, 6,
 7): roots, sizes, leaf positions, and every sibling of every proof must
 match the contract exactly. `npm test` fails on a single flipped hash bit.
 
+## Install & test
+
+```bash
+npm install   # pulls ethers (^6.13.0), the one dependency
+npm test      # 13 nets: the forge vectors pin every hash bit-for-bit
+```
+
 ## The dialect — what a generic MMR implementer will get wrong
 
 Read this before porting. Every deviation below is normative: a foreign
