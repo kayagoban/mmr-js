@@ -276,3 +276,127 @@ export function climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPea
   }
   return { node, cursorIndex };
 }
+
+// — Bulk-build tier (the fold pyramid, Dec 22 sitting) —
+//
+// The parallel mine's mathematics, promoted from test/lemma.test.js where
+// it was proven test-first. Four exports:
+//   buildChunk  — fold a leaf slice standalone, with the position shift of
+//                 the prefix that will precede it (chunk fold = local + shift)
+//   mergeState  — graft one chunk's summit onto a running (width, peaks)
+//                 state, through the contract's own peakUpdate algebra
+//   decompose   — width -> its power-of-two parts, largest first
+//   pyramidFold — full bulk build: decompose, fold chunks, merge the chain
+//
+// THE ALIGNMENT LAW (lemma.test.js T3b): chunk boundaries must coincide
+// with the binary decomposition of the TOTAL width. A chunk straddling a
+// mountain boundary builds a different structure than the monolithic tree
+// assigns those positions — the composed root will NOT equal the oracle's.
+// pyramidFold honors this by construction (each part IS a power of two in
+// the expansion); callers hand-rolling chunk lists get what they deserve.
+//
+// THE SIGN-TIME LAW (T5's red): proofs are produced by partialMountain at
+// GLOBAL positions against the MERGED width's peaks. Chunk-local sibling
+// paths are intermediates only. The merge contributes exactly one sibling
+// per path — the neighbor chunk's summit — so proofs remain worker-local
+// reconstructable (see lemma.test.js T5).
+
+/// Fold a slice of leaf data standalone. `shift` = getSize(prefixWidth):
+/// every position ARGUMENT is shifted into global space; KEYS stay local.
+/// Returns { hashes (local pos -> hash), width, peaks, root }.
+export function buildChunk(leafData, shift = 0n) {
+  const hashes = new Map();
+  let width = 0;
+  const peakByBit = new Map();
+  for (const dh of leafData) {
+    width += 1;
+    const newWidth = width;
+    let cursorIndex = getLeafIndex(newWidth);
+    let cursorNode = hashLeaf(cursorIndex + shift, dh);
+    hashes.set(cursorIndex, cursorNode);
+    let carried = false;
+    for (let height = 1; height <= 255 && !carried; height++) {
+      const bitIndex = 255 - height;
+      const peakRef = 1n << BigInt(height - 1);
+      const prevPeakExist = (BigInt(width - 1) & peakRef) !== 0n;
+      const nextPeakExist = (BigInt(newWidth) & peakRef) !== 0n;
+      cursorIndex += 1n;
+      if (prevPeakExist) {
+        cursorNode = hashBranch(cursorIndex + shift, peakByBit.get(bitIndex), cursorNode);
+        hashes.set(cursorIndex, cursorNode);
+      }
+      if (nextPeakExist) { peakByBit.set(bitIndex, cursorNode); carried = true; }
+      else peakByBit.delete(bitIndex);
+    }
+    if (!carried) throw new Error("unfolded leaf");
+  }
+  const peaks = [];
+  for (let height = 255; height >= 1; height--) {
+    const bitIndex = 255 - height;
+    if (peakByBit.has(bitIndex)) peaks.push(peakByBit.get(bitIndex));
+  }
+  return { hashes, width: BigInt(width), peaks, root: peakBagging(width, peaks) };
+}
+
+/// Graft one chunk onto a running state. `peaks` MSB-first, `summitHash`
+/// the chunk's summit (global-shifted), `chunkLeaves` its leaf count.
+/// The chunk summit plays ONE oversized leaf in the contract's peakUpdate
+/// loop — the same algebra SerialRootBuilder.computeRoot runs per append.
+export function mergeState(width, peaks, summitHash, chunkLeaves) {
+  const peakMap = new Array(255).fill(null);
+  let count = peaks.length;
+  for (let height = 1; height <= 255; height++) {
+    const bitIndex = 255 - height;
+    const peakRef = 1n << BigInt(height - 1);
+    if ((BigInt(width) & peakRef) !== 0n) peakMap[bitIndex] = peaks[--count];
+    else peakMap[bitIndex] = null;
+  }
+  if (count !== 0) throw new Error("invalid number of peaks");
+  let w = BigInt(width);
+  const newWidth = w + BigInt(chunkLeaves);
+  let cursorIndex = getLeafIndex(newWidth);
+  let cursorNode = summitHash;
+  let obtained = false;
+  for (let height = 1; height <= 255 && !obtained; height++) {
+    const bitIndex = 255 - height;
+    const peakRef = 1n << BigInt(height - 1);
+    const prevPeakExist = (w & peakRef) !== 0n;
+    const nextPeakExist = (newWidth & peakRef) !== 0n;
+    cursorIndex += 1n; // each level's node is one higher (the increment the probe missed)
+    if (prevPeakExist) cursorNode = hashBranch(cursorIndex, peakMap[bitIndex], cursorNode);
+    if (nextPeakExist) { if (!prevPeakExist) peakMap[bitIndex] = cursorNode; obtained = true; }
+    else peakMap[bitIndex] = null;
+  }
+  w = newWidth;
+  const newPeaks = [];
+  for (let i = 0; i < 255; i++) if (peakMap[i] !== null) newPeaks.push(peakMap[i]);
+  if (newPeaks.length !== Number(numOfPeaks(w))) throw new Error("fold emitted wrong peak count");
+  return { newRoot: peakBagging(w, newPeaks), newWidth: w, newPeaks };
+}
+
+/// Width -> its power-of-two parts, largest first (the binary expansion).
+export function decompose(width) {
+  const parts = [];
+  let bit = 1;
+  let n = Number(width);
+  while (n > 0) { if (n & bit) { parts.unshift(bit); n -= bit; } bit <<= 1; }
+  return parts;
+}
+
+/// The full bulk build in one call. Bit-for-bit equal to the incremental
+/// append fold over the same leaf order — pinned by lemma.test.js T4/T6.
+export function pyramidFold(leafData) {
+  const parts = decompose(leafData.length);
+  let w = 0, peaks = [], off = 0;
+  for (const part of parts) {
+    const c = getSize(w);
+    const chunk = buildChunk(leafData.slice(off, off + part), c);
+    off += part;
+    if (w === 0) { w = part; peaks = chunk.peaks; }
+    else {
+      const m = mergeState(w, peaks, chunk.peaks[0], part);
+      w = Number(m.newWidth); peaks = m.newPeaks;
+    }
+  }
+  return { width: w, peaks, root: peakBagging(w, peaks) };
+}
