@@ -5,17 +5,7 @@ dialect — bit-for-bit compatible with the Solidity library, with partial
 (sign-time) proofs built in. Any application that commits to an
 append-only leaf list and verifies inclusion later can use it.
 
-## Why this exists
-
-Some schemes commit every future key of an append-only set to one on-chain
-(or otherwise persistent) Merkle root, and must produce, at use time, the
-sibling path from a leaf up to its mountain summit — **partial-tree state
-the verifier does not store**. The chain must then verify that path against
-the root, bit-for-bit, from any implementation. Stating the construction
-once, in a testable form, is what keeps independent implementations from
-diverging.
-
-This library is **bit-for-bit pinned against the Solidity** by forge-exported
+The library is **bit-for-bit pinned against the Solidity** by forge-exported
 vectors (`vectors/forge-vectors.json`, 11 widths including the awkward 5, 6,
 7): roots, sizes, leaf positions, and every sibling of every proof must
 match the contract exactly. `npm test` fails on a single flipped hash bit.
