@@ -1,9 +1,12 @@
-# @serial-mmr/dialect
+# mmr-js
 
-A JavaScript Merkle Mountain Range in the **wanseob/solidity-mmr** dialect —
-the reference implementation of the root construction and partial proofs for
-the *Block-Clock Signature Schedule* ERC (ERC-TBD, draft in the PQSidecar
-repository).
+A generic JavaScript Merkle Mountain Range in the **wanseob/solidity-mmr**
+dialect — bit-for-bit compatible with the Solidity library, with partial
+(sign-time) proofs built in. Originally forged as the reference
+implementation for the *Block-Clock Signature Schedule* ERC (ERC-TBD, draft
+in the PQSidecar repository), but the construction itself is generic: any
+application that commits to an append-only leaf list and verifies inclusion
+later can use it.
 
 ## Why this exists
 
@@ -79,3 +82,4 @@ The pack encoder (`src/pack.js`) reproduces `solidityPacked` for the
 uint256/bytes32 field shapes the dialect uses.
 
 License: CC0-1.0.
+
