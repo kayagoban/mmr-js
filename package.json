@@ -1,0 +1,16 @@
+{
+  "name": "@serial-mmr/dialect",
+  "version": "1.0.0",
+  "description": "Merkle Mountain Range in the wanseob/solidity-mmr dialect — the JS reference implementation for ERC-TBD (Block-Clock Signature Schedule). Bit-for-bit pinned against the Solidity library by forge vectors.",
+  "type": "module",
+  "main": "src/mmr.js",
+  "exports": { ".": "./src/mmr.js" },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": ["merkle-mountain-range", "mmr", "solidity", "keccak256", "erc"],
+  "license": "CC0-1.0",
+  "dependencies": {
+    "ethers": "^6.13.0"
+  }
+}
