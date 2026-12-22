@@ -2,21 +2,18 @@
 
 A generic JavaScript Merkle Mountain Range in the **wanseob/solidity-mmr**
 dialect — bit-for-bit compatible with the Solidity library, with partial
-(sign-time) proofs built in. Originally forged as the reference
-implementation for the *Block-Clock Signature Schedule* ERC (ERC-TBD, draft
-in the PQSidecar repository), but the construction itself is generic: any
-application that commits to an append-only leaf list and verifies inclusion
-later can use it.
+(sign-time) proofs built in. Any application that commits to an
+append-only leaf list and verifies inclusion later can use it.
 
 ## Why this exists
 
-The Block-Clock scheme commits every future message-signing key to one
-on-chain Merkle root. Wallets must produce, at signing time, the sibling
-path from a key's leaf up to its mountain summit — **partial-tree state the
-chain does not store** — and the chain must be able to verify that path
-against the root, bit-for-bit, from any implementation. Stating the
-construction once, in a testable form, is what keeps independent wallet
-implementations from diverging.
+Some schemes commit every future key of an append-only set to one on-chain
+(or otherwise persistent) Merkle root, and must produce, at use time, the
+sibling path from a leaf up to its mountain summit — **partial-tree state
+the verifier does not store**. The chain must then verify that path against
+the root, bit-for-bit, from any implementation. Stating the construction
+once, in a testable form, is what keeps independent implementations from
+diverging.
 
 This library is **bit-for-bit pinned against the Solidity** by forge-exported
 vectors (`vectors/forge-vectors.json`, 11 widths including the awkward 5, 6,
@@ -88,8 +85,7 @@ Wanseob Lim), and it remains his construction in a second language. The
 MIT license governs the port accordingly (`LICENSE-MMR`); the full MIT text
 rides in this repository as the law requires.
 
-What was added on top, in this repository and in the PQSidecar workspace
-that forged it:
+What was added on top, in this repository:
 
 - `partialMountain` — the sign-time partial proof (rebuild one mountain,
   refuse on summit mismatch), not present in the upstream library
@@ -105,12 +101,10 @@ MMR is his.
 
 ## Provenance
 
-Extracted from the PQSidecar repository
-(`plugin/src/succession_library.js` Section VI, commit `a59dcce`, branch
-`serial_sign_personal`, Dec 22 2026), where it was forged against
-[wanseob/solidity-mmr](https://github.com/wanseob/solidity-mmr) (keccak256
-variant, vendored at `deps/solidity-mmr`, migrated to Solidity ^0.8).
-The pack encoder (`src/pack.js`) reproduces `solidityPacked` for the
+Ported from [wanseob/solidity-mmr](https://github.com/wanseob/solidity-mmr)
+(the keccak256 variant, migrated to Solidity ^0.8 upstream), forged and
+pinned in a private workspace during December 2026 before standing on its
+own. The pack encoder (`src/pack.js`) reproduces `solidityPacked` for the
 uint256/bytes32 field shapes the dialect uses.
 
 License: the dialect MIT (© 2019 Wanseob Lim, `LICENSE-MMR`); this repo's additions CC0 (`LICENSE`).
