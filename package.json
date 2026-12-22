@@ -1,7 +1,7 @@
 {
   "name": "mmr-js",
   "version": "1.0.0",
-  "description": "A Merkle Mountain Range in the wanseob/solidity-mmr dialect — a generic JS MMR, bit-for-bit pinned against the Solidity library by forge vectors.",
+  "description": "A Merkle Mountain Range in the wanseob/solidity-mmr dialect \u2014 a generic JS MMR, bit-for-bit pinned against the Solidity library by forge vectors.",
   "type": "module",
   "main": "src/mmr.js",
   "exports": {
@@ -17,7 +17,7 @@
     "keccak256",
     "erc"
   ],
-  "license": "CC0-1.0",
+  "license": "(MIT OR CC0-1.0)",
   "dependencies": {
     "ethers": "^6.18.0"
   }

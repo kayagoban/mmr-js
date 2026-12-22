@@ -78,6 +78,31 @@ Sign time: `partialMountain(scheduleData, ordinal, peaks)` — the producer;
 a lazy `leafAt(i)` function carrying `.width` (O(1) memory; the memory-free
 shape used by derivation-suffixed wallets).
 
+## Credits
+
+**This library is substantially Wanseob Lim's work.** The dialect — the
+structural math, the hashing tiers, the append and bagging algebra — is a
+JavaScript port of his
+[solidity-mmr](https://github.com/wanseob/solidity-mmr) (MIT, © 2019
+Wanseob Lim), and it remains his construction in a second language. The
+MIT license governs the port accordingly (`LICENSE-MMR`); the full MIT text
+rides in this repository as the law requires.
+
+What was added on top, in this repository and in the PQSidecar workspace
+that forged it:
+
+- `partialMountain` — the sign-time partial proof (rebuild one mountain,
+  refuse on summit mismatch), not present in the upstream library
+- `climbUpFromLeaf` — the independent re-verifier (producer/consumer
+  inverse check)
+- the lazy `leafAt(i)` core (O(1)-memory proving for derivation-suffixed
+  wallets)
+- `pack.js`, the test harness, the forge-vector fixture set, and this
+  documentation
+
+Those additions are CC0 (see `LICENSE`); everything that makes the MMR an
+MMR is his.
+
 ## Provenance
 
 Extracted from the PQSidecar repository
@@ -88,5 +113,5 @@ variant, vendored at `deps/solidity-mmr`, migrated to Solidity ^0.8).
 The pack encoder (`src/pack.js`) reproduces `solidityPacked` for the
 uint256/bytes32 field shapes the dialect uses.
 
-License: CC0-1.0.
+License: the dialect MIT (© 2019 Wanseob Lim, `LICENSE-MMR`); this repo's additions CC0 (`LICENSE`).
 
