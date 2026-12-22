@@ -22,13 +22,16 @@
 //   "mountains" are perfect binary trees whose summits are the peaks.
 //   peakBagging folds the peaks (plus node count) into serialRoot.
 //
-// FUNCTION MAP (three tiers, in the order a reader needs them):
+// FUNCTION MAP (four tiers, in the order a reader needs them):
 //   Structure   — mountainHeight, heightAt, getChildren, isLeaf, getSize,
 //                 getLeafIndex, numOfPeaks, getPeakIndexes
 //   Hashing     — hashLeaf, hashBranch, peakBagging
 //   Sign time   — partialMountain (the producer: schedule + peaks ->
 //                 sibling path), climbUpFromLeaf (the independent
 //                 re-verifier: leaf + siblings -> peak)
+//   Bulk build  — buildChunk, mergeState, decompose, pyramidFold
+//                 (parallel construction; the two laws at the tier's
+//                 header below are load-bearing)
 // Data conventions: positions and widths are BigInt (accept Number,
 // return BigInt); sibling arrays are in SOLIDITY ORDER — siblings[i] is
 // the sibling at height i+1 going up, matching the contract's

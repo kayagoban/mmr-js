@@ -13,8 +13,10 @@ match the contract exactly. `npm test` fails on a single flipped hash bit.
 ## Install & test
 
 ```bash
-npm install   # pulls ethers (^6.13.0), the one dependency
-npm test      # 13 nets: the forge vectors pin every hash bit-for-bit
+npm install   # pulls ethers (^6), the one dependency
+npm test      # 24 nets: the forge vectors pin every hash bit-for-bit;
+              # lemma.test.js proves the bulk-build tier against the
+              # incremental oracle (alignment law included, both directions)
 ```
 
 ## The dialect — what a generic MMR implementer will get wrong
@@ -49,7 +51,7 @@ construction yields proofs the contract rejects.
    walker's cursor is a logical pen, not a node position; for width 1 it
    "walks" to 2 while the true peak position is 1 (law 2, paid for live).
 
-## API (13 exports)
+## API (17 exports)
 
 Structure: `mountainHeight`, `heightAt`, `getChildren`, `isLeaf`,
 `getSize`, `getLeafIndex`, `numOfPeaks`, `getPeakIndexes`
@@ -64,6 +66,34 @@ Sign time: `partialMountain(scheduleData, ordinal, peaks)` — the producer;
 `partialMountain` accepts `scheduleData` as an array of leaf data-hashes OR
 a lazy `leafAt(i)` function carrying `.width` (O(1) memory; the memory-free
 shape used by derivation-suffixed wallets).
+
+Bulk build (added Dec 2026; proven test-first in `test/lemma.test.js`):
+
+- `buildChunk(leafData, shift)` — fold a leaf slice standalone, with the
+  position shift of the prefix that will precede it. The KEY LEMMA, proven
+  node-for-node against the incremental oracle: a chunk folded with shift
+  `getSize(prefixWidth)` reproduces the monolithic tree's nodes exactly.
+- `mergeState(width, peaks, summitHash, chunkLeaves)` — graft one chunk's
+  summit onto a running `(width, peaks)` state, through the contract's own
+  peak-update algebra (the summit plays one oversized leaf).
+- `decompose(width)` — width → its power-of-two parts, largest first.
+- `pyramidFold(leafData)` — the full bulk build in one call. Bit-for-bit
+  equal to the incremental append fold over the same leaf order, at any
+  width, pinned from width 7 to 12,600 and at 1,024-merge composition depth.
+
+Two laws the nets paid for — read both before parallel use:
+
+1. **The alignment law (T3b, a negative test):** chunk boundaries must
+   coincide with the binary decomposition of the TOTAL width. A chunk
+   straddling a mountain boundary builds a different structure than the
+   monolithic tree assigns those positions, and the composed root will NOT
+   equal the oracle's. `pyramidFold` honors this by construction; callers
+   handing it custom chunk lists get what they deserve.
+2. **The sign-time law (T5):** proofs are produced by `partialMountain` at
+   GLOBAL positions against the MERGED width's peaks. Chunk-local sibling
+   paths are intermediates only. The merge contributes exactly one sibling
+   per path — the neighbor chunk's summit — so proofs remain worker-local
+   reconstructable even in a parallel build.
 
 ## Credits
 
@@ -83,6 +113,11 @@ What was added on top, in this repository:
   inverse check)
 - the lazy `leafAt(i)` core (O(1)-memory proving for derivation-suffixed
   wallets)
+- the bulk-build tier — `buildChunk`, `mergeState`, `decompose`,
+  `pyramidFold` — parallel MMR construction in this dialect (also not
+  upstream; the graft-a-subtree operation the dialect implies but never
+  exposed). Proven test-first against the incremental oracle; see the two
+  bulk-build laws above.
 - `pack.js`, the test harness, the forge-vector fixture set, and this
   documentation
 
