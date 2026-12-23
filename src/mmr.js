@@ -287,7 +287,11 @@ export function climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPea
 //   buildChunk  — fold a leaf slice standalone, with the position shift of
 //                 the prefix that will precede it (chunk fold = local + shift)
 //   mergeState  — graft one chunk's summit onto a running (width, peaks)
-//                 state, through the contract's own peakUpdate algebra
+//                 state, through the contract's own peakUpdate algebra.
+//                 Takes baseShift: the position lift of the chain's first
+//                 leaf (0 at the world's origin — the Dec 22 nets' hidden
+//                 premise; REQUIRED nonzero for chains inside a shifted
+//                 part — the Dec 23 base-shift discovery, below)
 //   decompose   — width -> its power-of-two parts, largest first
 //   pyramidFold — full bulk build: decompose, fold chunks, merge the chain
 //
@@ -345,7 +349,52 @@ export function buildChunk(leafData, shift = 0n) {
 /// the chunk's summit (global-shifted), `chunkLeaves` its leaf count.
 /// The chunk summit plays ONE oversized leaf in the contract's peakUpdate
 /// loop — the same algebra SerialRootBuilder.computeRoot runs per append.
-export function mergeState(width, peaks, summitHash, chunkLeaves) {
+export function mergeState(width, peaks, summitHash, chunkLeaves, baseShift = 0n) {
+  // ============================================================================
+  // THE BASE-SHIFT DISCOVERY (Dec 23 sitting — the day the merge algebra met
+  // a chain not rooted at the world's origin).
+  //
+  // WHAT baseShift IS: the position lift for this merge chain's "virtual
+  // leaf 1" — getSize(globalLeafOffset) of the FIRST leaf of the chunk
+  // sequence this state has accumulated. Every position this function
+  // derives internally is getLeafIndex/getSize LOCAL arithmetic (positions
+  // in a tree that begins at 1); when that tree actually begins at global
+  // position getSize(OFF)+1, every derived position must be lifted by
+  // getSize(OFF) or each hashBranch receives a position mix from the wrong
+  // coordinate frame.
+  //
+  // WHY IT WAS INVISIBLE: mergeState was born (Dec 22) and proven
+  // (lemma.test.js T4/T4b/T4c, T6a/T6b) exclusively on chains starting at
+  // leaf offset 0 — the coordinator's parts list, the decomposition
+  // sweeps. Every passing net shared one hidden premise: chain root ==
+  // global root of position space. baseShift = 0n is the default and
+  // reproduces every pinned byte of those nets — NOTHING moves.
+  //
+  // HOW IT WAS FOUND (the foldRange net, Dec 23): the memory law's
+  // sub-chunk folding sent a worker into the 12,600-width shape, part 2
+  // (4,096 leaves at global offset 8,192), folded in 1,024-leaf
+  // sub-mountains. Sub-chunk 1's summit matched the true tree. The merged
+  // summit after sub-chunk 2 did not — and never recovered: 3 of 4
+  // sub-merges computed graft-node positions one sub-tree too low (at
+  // 8,192's frame, getLeafIndex(2048)=4095-ish instead of
+  // getSize(8192)+4095=16383-ish), so every subsequent level mixed the
+  // WRONG position into hashBranch. A four-arrangement probe (shift
+  // placements × merge modes) eliminated the innocent explanations; the
+  // decisive one-line variant — lift the cursor by getSize(OFF) —
+  // reproduced the true mountain summit bit-for-bit.
+  //
+  // THE LAW THIS WRITES DOWN: T4's equality holds for chains rooted at
+  // position-space origin; the general law is:
+  //
+  //   mergeState(w, peaks, summit, k, getSize(off)) ==
+  //     the true tree's nodes, whenever (w, peaks) is the true prefix
+  //     state at global leaf offset `off` and `summit` was folded with
+  //     buildChunk(_, getSize(off + w)).
+  //
+  // Callers at the origin may omit baseShift. Callers inside a shifted
+  // part MUST pass it — and the proof-continuity property (T5) extends
+  // unchanged: the summit remains the single cross-boundary sibling.
+  // ============================================================================
   const peakMap = new Array(255).fill(null);
   let count = peaks.length;
   for (let height = 1; height <= 255; height++) {
@@ -357,7 +406,7 @@ export function mergeState(width, peaks, summitHash, chunkLeaves) {
   if (count !== 0) throw new Error("invalid number of peaks");
   let w = BigInt(width);
   const newWidth = w + BigInt(chunkLeaves);
-  let cursorIndex = getLeafIndex(newWidth);
+  let cursorIndex = getLeafIndex(newWidth) + baseShift;
   let cursorNode = summitHash;
   let obtained = false;
   for (let height = 1; height <= 255 && !obtained; height++) {

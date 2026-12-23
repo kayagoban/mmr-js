@@ -95,6 +95,37 @@ Two laws the nets paid for — read both before parallel use:
    per path — the neighbor chunk's summit — so proofs remain worker-local
    reconstructable even in a parallel build.
 
+## The base-shift discovery (docketed for investigation)
+
+**Possible prior art, possible novelty — ruled "worth a paper" by the
+director, Dec 23; investigation docketed.**
+
+The bulk-build tier's `mergeState` carries a `baseShift` parameter: the
+position lift needed when a merge chain is rooted at global leaf offset
+> 0 (sub-mountains composed *inside* a shifted part of a parallel fold).
+The publishable-sounding shape of the finding:
+
+- Known results decompose an MMR into power-of-two subtrees **of the
+  whole tree** (RFC 6962 recursion, Polytope's Algorithm 2) — chains
+  rooted at the origin.
+- The proven-by-net statement here is the *lifted* version: chunk-summit
+  grafting is position-frame-sensitive, and the correction is a single
+  additive `getSize(offset)` term on the graft cursor. The commit-history
+  premise (all Dec 22 nets passed with chains at the origin) is itself
+  part of the finding: the standard recursive construction never
+  exercises a chain whose coordinate frame disagrees with its position
+  arguments, because it never merges at nonzero offset.
+- Candidate contribution: a one-parameter generalization of MMR bulk
+  build that supports **arbitrary-offset subtree splicing** with a
+  bit-for-bit guarantee against the sequential oracle — relevant to
+  parallel construction, resume-from-checkpoint mid-mountain, and
+  range-attestation systems.
+
+Investigation owed before any claim: a literature sweep (CT/6962
+implementations, ckb-merkle-mountain-range, polytope multiproofs,
+university theses on parallel MMR) for any prior statement of the
+lifted-graft correction; then a short paper if the field is bare.
+
 ## Credits
 
 **This library is substantially Wanseob Lim's work.** The dialect — the
