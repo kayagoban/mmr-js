@@ -421,6 +421,77 @@ Points a reader should take away:
   (see the shift argument above). The same applies to any positions you
   pass to a worker.
 
+## A small record instead of a leaf list: derive leaves on demand
+
+A tree of many leaves does not have to be kept as a list of leaves. The
+leaf hashes can be recomputed on demand from one extended key, so what
+you store is a small record, and a proof touches only the leaves of the
+mountain that contains the target.
+
+```js
+import { keccak256, AbiCoder, HDNodeWallet } from "ethers";
+import { buildChunk, peakBagging, partialMountain, climbUpFromLeaf } from "./src/mmr.js";
+
+// The record that is kept: the public key part of one derivation subtree
+// (the "stem"), the width, the peaks, and the root.
+const seed = keccak256("0x01");                            // a stand-in secret
+const stem = HDNodeWallet.fromSeed(seed).deriveChild(0);
+const stemXpub = stem.neuter().extendedKey;
+
+// 1. The leaf function: leaf i's hash computed on demand from the key.
+//    Nothing is stored per leaf.
+const leafAt = (i) => keccak256(AbiCoder.defaultAbiCoder()
+  .encode(["address"], [stem.deriveChild(i).address]));
+const WIDTH = 8;
+leafAt.width = WIDTH;                  // required: the lazy form carries width
+
+// 2. What was mined and kept: build the tree once, keep only the record.
+const data = Array.from({ length: WIDTH }, (_, i) => leafAt(i));
+const tree = buildChunk(data);
+const record = { stemXpub, width: WIDTH, peaks: tree.peaks, root: tree.root };
+
+// 3. Later: a proof for one leaf, from the record alone (no leaf list).
+const ordinal = 3;
+const proof = partialMountain(leafAt, ordinal, record.peaks);
+const climbed = climbUpFromLeaf(ordinal, leafAt(ordinal - 1), proof.siblings);
+console.log("proof climbs to a peak:", climbed.node === proof.summitHash);
+console.log("re-bagged root == record.root:", peakBagging(record.width, [climbed.node]) === record.root);
+```
+
+Output (Node 22, ethers 6):
+
+```
+proof climbs to a peak: true
+re-bagged root == record.root: true
+```
+
+What is going on:
+
+- **The leaf function is the whole schedule.** `partialMountain` accepts
+  `scheduleData` either as an array of leaf hashes or as a function
+  `leafAt(i)` with a `.width` property. With the function form, the
+  mountain covering `ordinal` is rebuilt by calling `leafAt` once per leaf
+  of that mountain only — memory stays O(1) in the tree's width, and no
+  array of leaves is ever materialised.
+- **The record is small and does not grow with the leaf list.** It holds
+  the stem extended key, the width, the peak hashes and the root. The
+  record above is about 300 bytes. Leaves are derived, not stored; for a
+  key-based schedule the derivation is one child-key step and one
+  `keccak256(abi.encode(address))` per leaf.
+- **The peaks are the only hash values the record needs.** The proof is
+  computed at global positions against those peaks, so the record's
+  `peaks` and `width` must be the ones the root was bagged from — check
+  `peakBagging(width, peaks)` against a root you trust (for example one
+  held on-chain) before proving.
+- **The worker-side shortcut of the parallel build is not in this
+  library.** `buildChunk` returns each part's peaks (its summit first), so
+  a parallel build may keep those per-part summits and reuse them; but the
+  function that stitches a proof from stored part summits instead of
+  re-folding sits in the application layer (PQSidecar's
+  `fold-coordinator.js`, `parallelProof` / `verifyStitched`), not here.
+  This library's proof producer is `partialMountain`, which always folds
+  the target mountain's leaves from `leafAt`.
+
 ## Two requirements for parallel use
 
 1. **The alignment requirement (T3b, a negative test):** chunk boundaries
