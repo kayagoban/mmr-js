@@ -329,6 +329,98 @@ What each step does and why:
   equals the claimed summit, and re-bagging the summit with the same
   width reproduces the signed root.
 
+## A parallel example: folding slices in workers, merging summits
+
+The bulk build splits the leaf list into aligned parts, folds each part
+in its own worker (with the position shift of the prefix before it), and
+merges the part summits in order. The result is the same root as the
+sequential fold.
+
+```js
+import { keccak256, AbiCoder } from "ethers";
+import { buildChunk, mergeState, getSize, peakBagging, pyramidFold,
+         partialMountain, climbUpFromLeaf } from "./src/mmr.js";
+import { Worker } from "node:worker_threads";
+
+// 1. 256 leaves, split into 8 equal parts of 32. The part size must be a
+//    power of two that divides the width, so every part starts on a
+//    boundary of the total width's binary decomposition (here 256 = 8 x 32).
+const data = Array.from({ length: 256 }, (_, i) =>
+  keccak256(AbiCoder.defaultAbiCoder().encode(["string"], ["leaf-" + i])));
+const PART = 32;
+const partCount = data.length / PART;
+
+// 2. Each part is folded in its own worker, with the shift of the prefix
+//    before it: shift = getSize(leafOffset).
+const workerCode = `
+  const { parentPort, workerData } = require("node:worker_threads");
+  import("file:///.../mmr-js/src/mmr.js").then(({ buildChunk }) => {
+    const chunk = buildChunk(workerData.slice, BigInt(workerData.shift));
+    parentPort.postMessage(chunk.peaks);
+  });
+`;
+function foldPart(slice, shift) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(workerCode, { eval: true,
+      workerData: { slice, shift: shift.toString() } });
+    w.on("message", (m) => { w.terminate(); resolve(m); });
+    w.on("error", reject);
+  });
+}
+const folded = await Promise.all(
+  Array.from({ length: partCount }, (_, i) => {
+    const off = i * PART;
+    return foldPart(data.slice(off, off + PART), getSize(off));
+  }));
+
+// 3. Merge the part summits in order. No leaf is touched again.
+let w = PART, peaks = folded[0];
+for (let i = 1; i < partCount; i++) {
+  const m = mergeState(w, peaks, folded[i][0], PART);
+  w = Number(m.newWidth); peaks = m.newPeaks;
+}
+const root = peakBagging(w, peaks);
+
+// 4. The result is identical to the sequential fold.
+console.log("parallel root == sequential root:", root === pyramidFold(data).root);
+console.log("width:", w, "peaks:", peaks.length);
+
+// 5. Proofs are produced against the merged peaks as usual.
+const proof = partialMountain(data, 5, peaks);
+const climbed = climbUpFromLeaf(5, data[4], proof.siblings);
+console.log("proof climbs to a peak:", climbed.node === proof.summitHash);
+```
+
+Output:
+
+```
+parallel root == sequential root: true
+width: 256 peaks: 1
+proof climbs to a peak: true
+```
+
+Points a reader should take away:
+
+- **The shift is the whole trick.** A worker folds its slice as a
+  standalone tree, but every hash it makes takes a position argument; the
+  shift `getSize(leafOffset)` moves those arguments into the global
+  coordinate frame, so the worker's nodes are the same nodes the
+  sequential fold would have made at those positions.
+- **The merge touches no leaves.** `mergeState` grafts each part's summit
+  onto the running `(width, peaks)` state; at the end `peakBagging`
+  produces the root. This is a handful of hash calls per part.
+- **Alignment is required, not optional.** With a width like 45, take the
+  parts from `decompose(45)` (32+8+4+1) rather than an arbitrary split:
+  a part that straddles a mountain boundary builds a different structure
+  and the root will not match (see the alignment requirement below).
+- **The proof step is unchanged.** `partialMountain` and
+  `climbUpFromLeaf` work the same against the merged peaks; the parallel
+  path only changes how the root and peaks are built.
+- **The worker receives BigInts as strings** because `postMessage` does
+  not carry BigInt through JSON; the worker re-reads them with `BigInt(...)`
+  (see the shift argument above). The same applies to any positions you
+  pass to a worker.
+
 ## Two requirements for parallel use
 
 1. **The alignment requirement (T3b, a negative test):** chunk boundaries
