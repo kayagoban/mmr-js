@@ -258,19 +258,20 @@ export function climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPea
   let cursorIndex = getLeafIndex(leafOrdinal);
   let node = hashLeaf(cursorIndex, leafDataHash);
   // climb: at each step the parent's position is determined by the height.
+  //
+  // THE PARENT LAW (Dec 25, the seal's linear scan removed): the old loop
+  // walked j = cursorIndex + 1, +1, … until heightAt(j) > height — for a
+  // leaf deep in a 2^20 mountain that is hundreds of thousands of BigInt
+  // heightAt calls per level (ordinal 465: 21.5 s in the page; a luckier
+  // ordinal: 2 ms). But the parent is arithmetic: a parent of height h+1
+  // at position p has children [p − 2^h, p − 1] (getChildren), so a node at
+  // cursor c (height h) is either its LEFT child (p = c + 2^h) or its
+  // RIGHT child (p = c + 1). Which one is decided by one height test: the
+  // left possibility is the one whose height IS h+1. O(1) per level.
   let height = 1; // we start at the leaf
   for (let i = 0; i < siblings.length; i++) {
-    // the parent: cursorIndex's height is `height`; parent's height is height+1
-    // parent index: we DON'T know it directly; but we can walk the canonical
-    // MMR structure. The parent of a node at height h in the SAME mountain
-    // is the next node with heightAt == h+1 on the path to the summit.
-    // In this MMR, a node's parent's index is a deterministic function of
-    // its own index and height: the parent index satisfies
-    //    parentIndex = the first j > cursorIndex such that heightAt(j) == height+1
-    // BUT only within the same mountain. Outside, another peak begins.
-    let j = cursorIndex + 1n;
-    while (heightAt(j) <= height) j++;
-    // j is the parent
+    const maybeLeft = cursorIndex + (1n << BigInt(height));
+    const j = heightAt(maybeLeft) === height + 1 ? maybeLeft : cursorIndex + 1n;
     const [left, right] = getChildren(j);
     if (left === cursorIndex) node = hashBranch(j, node, siblings[i]);
     else node = hashBranch(j, siblings[i], node);
