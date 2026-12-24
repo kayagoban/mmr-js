@@ -298,3 +298,56 @@ test("T6b: 1,024 merges (width 2,048 in 2-wide chunks) == sequential oracle", ()
   assert.equal(pyr2.width, W, "width");
   assert.equal(pyr2.peaks.length, 1, "2^11 width has one peak");
 });
+
+// ---------------------------------------------------------------------------
+// T7: THE BASE-SHIFT LAW (mmr-js 35bc5c9) — the lifted-graft equality the
+// README calls the discovery. No net in this repo passed a nonzero baseShift
+// until now; the law was exercised only by PQSidecar's nets via foldRange.
+// Pin it here, in the library's own voice:
+//   mergeState(w, peaks, summit, k, getSize(off)) == the true tree's node,
+//   when (w, peaks) is the chain state at global leaf offset off and summit
+//   was folded with buildChunk(_, getSize(off + w)).
+// Oracle: the monolithic origin build of the WHOLE tree (buildChunk, 0n).
+// Shape: width 64 = one mountain; part [32,48) (aligned to the width's
+// decomposition) sub-chunked at 8, merges lifted by getSize(32).
+// NOTE: the compared value is newPeaks[0] (the summit hash) — newRoot is
+// peakBagging(width, peaks), a different value.
+// ---------------------------------------------------------------------------
+
+test("T7: baseShift (lifted graft) reproduces the global tree — and 0n does not", () => {
+  const W = 64;
+  const leaves = Array.from({ length: W }, (_, i) => dataHashOf(i));
+  const full = buildChunk(leaves, 0n); // monolithic origin build = the oracle
+
+  const off = 32, part = 16, sub = 8;
+  // sub-chunks folded at their OWN global shifts (what a worker does)
+  const a = buildChunk(leaves.slice(off, off + sub), getSize(off));
+  const b = buildChunk(leaves.slice(off + sub, off + part), getSize(off + sub));
+
+  // the oracle node: the 16-leaf summit of leaves 33..48 sits at
+  // getLeafIndex(33) = 64, climbed 4 levels -> 94 in the full tree.
+  let c = getLeafIndex(33n), h = 1;
+  for (let i = 0; i < 4; i++) { const ml = c + (1n << BigInt(h)); c = heightAt(ml) === h + 1 ? ml : c + 1n; h++; }
+  const oracleSummit = full.hashes.get(c);
+
+  // the lifted merge: baseShift = getSize(off) — the chain's first leaf is at off
+  const lifted = mergeState(sub, a.peaks, b.peaks[0], sub, getSize(off));
+  assert.equal(lifted.newPeaks[0], oracleSummit, "lifted graft's summit == the global tree's node at 94");
+  assert.equal(lifted.newPeaks.length, 1, "a single-mountain merge yields one peak");
+
+  // the negative control: default 0n (the origin frame) must NOT reproduce it —
+  // this is what makes the lift load-bearing rather than cosmetic.
+  const unlifted = mergeState(sub, a.peaks, b.peaks[0], sub);
+  assert.notEqual(unlifted.newPeaks[0], oracleSummit, "0n baseShift is the wrong frame for a shifted part");
+
+  // a longer lifted chain: the same part in four 4-leaf sub-chunks, all merges
+  // lifted by the part's constant baseShift (the foldRange shape).
+  let w = 0, peaks = null;
+  for (let k = 0; k < part / 4; k++) {
+    const gs = off + k * 4;
+    const ck = buildChunk(leaves.slice(gs, gs + 4), getSize(gs));
+    if (w === 0) { w = 4; peaks = ck.peaks; }
+    else { const m = mergeState(w, peaks, ck.peaks[0], 4, getSize(off)); w = Number(m.newWidth); peaks = m.newPeaks; }
+  }
+  assert.equal(peaks[0], oracleSummit, "4-chunk lifted chain == the same global summit");
+});
