@@ -265,6 +265,70 @@ the current branch of the repository.
   **Tests:** `lemma.test.js` T6a ("width 12,600 decomposed fold ==
   sequential oracle"), T6b ("1,024 merges == sequential oracle").
 
+## A worked example: commit, prove, verify
+
+This is the library's practical purpose: sign a single root value, later
+prove one leaf against it without touching the rest of the tree.
+
+```js
+import { keccak256, AbiCoder, SigningKey, recoverAddress } from "ethers";
+import { buildChunk, peakBagging, partialMountain, climbUpFromLeaf } from "./src/mmr.js";
+
+// 1. Four leaves of data, hashed as the dialect expects: the leaf input
+//    is a 32-byte hash, here keccak256(abi.encode(value)).
+const data = ["alice", "bob", "carol", "dave"].map((s) =>
+  keccak256(AbiCoder.defaultAbiCoder().encode(["string"], [s])));
+
+// 2. Build the tree (width 4 is one mountain).
+const tree = buildChunk(data);               // shift 0: the whole tree
+
+// 3. A key commits to the tree by signing its root — the bagging of its
+//    peaks. Signing the root means "I vouch for this tree".
+const key = new SigningKey(keccak256("0x01"));
+const root = tree.root;
+const signature = key.sign(root).serialized;
+
+// 4. Later, one leaf is proven without the other leaves.
+const ordinal = 2;                           // "bob": 1-based
+const proof = partialMountain(data, ordinal, tree.peaks);
+
+// 5. Verify the part: climb the proof back to the summit it claims,
+//    re-bag the summit into a root, and compare.
+const climbed = climbUpFromLeaf(ordinal, data[ordinal - 1], proof.siblings);
+const bagged = peakBagging(tree.width, [climbed.node]);
+
+console.log("summit == the claimed peak:", climbed.node === proof.summitHash);
+console.log("re-bagged root == signed root:", bagged === root);
+console.log("signer (recovered):", recoverAddress(root, signature));
+```
+
+The output (Node 22, ethers 6):
+
+```
+summit == the claimed peak: true
+re-bagged root == signed root: true
+signer (recovered): 0x3Eea25034397B249a3eD8614BB4d0533e5b03594
+```
+
+What each step does and why:
+
+- **The leaves are hashes before they reach the library** (`hashLeaf` adds
+  the last round; see the dialect note 2 above).
+- **`buildChunk(data)` with no shift folds the whole leaf list as one tree
+  in the origin frame** (its peaks and root match `pyramidFold(data)`).
+  `pyramidFold(data)` is the general path — it decomposes any width and
+  merges the parts; `buildChunk` returns its width as a BigInt, `pyramidFold`
+  as a Number.
+- **The root is the value that is signed.** `tree.root` is
+  `peakBagging(width, peaks)`; any number of leaves can be proven against
+  that single 32-byte value.
+- **The proof carries `{ leafPosition, summitPosition, summitHash, siblings }`**
+  and is verifiable with `data[ordinal - 1]` and the ordinal alone.
+- **`climbUpFromLeaf` returns `{ node, cursorIndex }`** — the node the
+  climb lands on and its position. Verification is two checks: the node
+  equals the claimed summit, and re-bagging the summit with the same
+  width reproduces the signed root.
+
 ## Two requirements for parallel use
 
 1. **The alignment requirement (T3b, a negative test):** chunk boundaries
