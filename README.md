@@ -1,167 +1,312 @@
 # mmr-js
 
-A generic JavaScript Merkle Mountain Range in the **wanseob/solidity-mmr**
-dialect — bit-for-bit compatible with the Solidity library, with partial
-(sign-time) proofs built in. Any application that commits to an
-append-only leaf list and verifies inclusion later can use it.
+A JavaScript Merkle Mountain Range in the dialect of
+[wanseob/solidity-mmr](https://github.com/wanseob/solidity-mmr), bit-for-bit
+compatible with the Solidity library, with partial inclusion proofs built
+in. Any application that commits to an append-only list of leaves and
+verifies inclusion later can use it.
 
-The library is **bit-for-bit pinned against the Solidity** by forge-exported
-vectors (`vectors/forge-vectors.json`, 11 widths including the awkward 5, 6,
-7): roots, sizes, leaf positions, and every sibling of every proof must
-match the contract exactly. `npm test` fails on a single flipped hash bit.
+The library is pinned against the Solidity library by forge-exported test
+vectors (`vectors/forge-vectors.json`, 11 widths including the non-powers of
+two 5, 6 and 7): roots, sizes, leaf positions and every sibling of every
+proof match the contract exactly. `npm test` fails on a single flipped bit.
 
-## Install & test
+## Credits and provenance
+
+This library is substantially Wanseob Lim's work. The construction — the
+structure of the tree, the hashing rules, the append and bagging algebra —
+is a JavaScript port of his
+[solidity-mmr](https://github.com/wanseob/solidity-mmr) (MIT, © 2019
+Wanseob Lim), and remains his construction in a second language. The MIT
+licence governs the port (`LICENSE-MMR`); the full MIT text is included in
+this repository.
+
+The provenance of the ported code: it was ported from wanseob/solidity-mmr
+(the keccak256 variant, upstream on Solidity ^0.8), pinned against that
+library by forge vectors, and established as a standalone repository in
+December 2026. The encoder `src/pack.js` reproduces `solidityPacked` for
+the uint256/bytes32 field shapes the dialect uses.
+
+What was added here, on top of the port:
+
+- `partialMountain` — the partial inclusion proof (rebuild only the mountain
+  containing a given leaf; refuse if the recomputed summit disagrees with a
+  stored summit value). Not present upstream.
+- `climbUpFromLeaf` — the independent re-verifier (the inverse of
+  `partialMountain`). Not present upstream.
+- the lazy leaf function core of `partialMountain` (O(1) memory proving for
+  wallets that derive leaves from a single extended key).
+- the bulk-build functions `buildChunk`, `mergeState`, `decompose`,
+  `pyramidFold` (also not upstream; the operation of grafting the summit of
+  one subtree onto a running tree state is implied by the dialect but was
+  never exposed). Proven by tests against the sequential construction.
+- `pack.js`, the test harness, the forge-vector fixture set, and this
+  documentation.
+
+Licences: the ported construction is MIT (© 2019 Wanseob Lim, `LICENSE-MMR`);
+the additions are dedicated to the public domain (CC0, `LICENSE`).
+
+## Install and test
 
 ```bash
 npm install   # pulls ethers (^6), the one dependency
-npm test      # 24 nets: the forge vectors pin every hash bit-for-bit;
-              # lemma.test.js proves the bulk-build tier against the
-              # incremental oracle (alignment law included, both directions)
+npm test      # 25 tests: the forge vectors pin every hash bit-for-bit;
+              # lemma.test.js proves the bulk-build functions against the
+              # sequential construction (the alignment requirement is tested
+              # in both directions)
 ```
 
-## The dialect — what a generic MMR implementer will get wrong
+## The dialect — what a generic MMR implementation gets wrong
 
-Read this before porting. Every deviation below is normative: a foreign
-construction yields proofs the contract rejects.
+Read this before porting. Every point below is normative: a different
+construction yields proofs that the contract rejects.
 
 1. **Index-mixed node hashing.** The node's position is an input to its own
    hash: `hashLeaf(index, dataHash) = keccak256(index ++ dataHash)`,
    `hashBranch(index, l, r) = keccak256(index ++ l ++ r)`. This is what
    makes proofs verifiable from positions alone — the path is
    self-describing, so no side flags are needed.
-2. **The leaf tier takes the DATA HASH, not the preimage.** The contract's
-   `append(data)` hashes the data once itself; this library's tier starts
-   one round higher. Feeding a hash where the library expects a preimage
-   double-wraps and shifts every vector by one keccak round. (Law 3 in the
-   source comments — paid for live.)
-3. **`peakBagging` is size-prefixed and double-hashed:**
+2. **The leaf function takes the data hash, not the preimage.** The
+   contract's `append(data)` hashes the data once itself; this library's
+   layer starts one hash round higher. Feeding a hash where the library
+   expects a preimage wraps it a second time and shifts every vector by one
+   keccak round.
+3. **`peakBagging` is size-prefixed and hashed twice:**
    `keccak256(size ++ keccak256(size ++ peaks))`. No generic library shares
-   this. It is also what makes the blob's `width` field self-checking:
+   this. It is also what makes the `width` field of a blob self-checking:
    a forged width derives the wrong `size`, and the root comparison fails.
-4. **1-based node positions** in the conceptual array; leaf *n* lives at
-   `getLeafIndex(n)`. The schedule's window *i* (0-based) names ordinal
+4. **Node positions are 1-based** in the conceptual array; leaf *n* lives at
+   `getLeafIndex(n)`. Window *i* of a schedule (0-based) names ordinal
    *i+1*.
-5. **Sibling order is "Solidity order":** `siblings[i]` is the sibling at
-   height *i+1* going up — the same direction and fill order as the
+5. **Sibling order is the contract's order:** `siblings[i]` is the sibling
+   at height *i+1* going up — the same direction and fill order as the
    contract's `getMerkleProof`.
 6. **BigInt everywhere.** Positions and widths are BigInt (accept Number,
-   return BigInt). A Number peak counter explodes `getSize` (law 1, paid
-   for live).
+   return BigInt). A Number peak counter breaks `getSize` (a BigInt/Number
+   mix).
 7. **Positions come from `getPeakIndexes`, never from the fold walk.** The
    walker's cursor is a logical pen, not a node position; for width 1 it
-   "walks" to 2 while the true peak position is 1 (law 2, paid for live).
+   "walks" to 2 while the true peak position is 1.
 
-## API (17 exports)
+## API (17 functions)
 
-Structure: `mountainHeight`, `heightAt`, `getChildren`, `isLeaf`,
-`getSize`, `getLeafIndex`, `numOfPeaks`, `getPeakIndexes`
-Hashing: `hashLeaf`, `hashBranch`, `peakBagging`
-Sign time: `partialMountain(scheduleData, ordinal, peaks)` — the producer;
-  rebuilds ONLY the mountain containing `ordinal`, refuses (throws) when
-  the recomputed summit disagrees with a stored peak (corruption surfaces
-  as a loud refusal at sign time, never a silent revert at verify time);
-  `climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPeakHash)`
-  — the independent re-verifier.
+Each entry gives the function's role, its practical use, a link to the
+source, and the test that covers it. Line links point at `src/mmr.js` on
+the current branch of the repository.
 
-`partialMountain` accepts `scheduleData` as an array of leaf data-hashes OR
-a lazy `leafAt(i)` function carrying `.width` (O(1) memory; the memory-free
-shape used by derivation-suffixed wallets).
+### Structure
 
-Bulk build (added Dec 2026; proven test-first in `test/lemma.test.js`):
+#### `mountainHeight(size)`
+- **Role:** the height of the tallest perfect mountain that fits in `size`
+  nodes.
+- **Practical use:** internal helper behind `heightAt`; useful when
+  reasoning about the size of a node's enclosing mountain.
+- **Source:** [mmr.js:57](../../blob/master/src/mmr.js#L57) ·
+  **Tests:** covered via `heightAt` (see `vectors.test.js`).
 
-- `buildChunk(leafData, shift)` — fold a leaf slice standalone, with the
-  position shift of the prefix that will precede it. The KEY LEMMA, proven
-  node-for-node against the incremental oracle: a chunk folded with shift
-  `getSize(prefixWidth)` reproduces the monolithic tree's nodes exactly.
-- `mergeState(width, peaks, summitHash, chunkLeaves)` — graft one chunk's
-  summit onto a running `(width, peaks)` state, through the contract's own
-  peak-update algebra (the summit plays one oversized leaf).
-- `decompose(width)` — width → its power-of-two parts, largest first.
-- `pyramidFold(leafData)` — the full bulk build in one call. Bit-for-bit
-  equal to the incremental append fold over the same leaf order, at any
-  width, pinned from width 7 to 12,600 and at 1,024-merge composition depth.
+#### `heightAt(index)`
+- **Role:** the height of the node at position `index` — leaves are 1, a
+  parent is one more than its children.
+- **Practical use:** the basic structural query; used by every other
+  function and by any code that needs to know whether a position is a leaf
+  or an internal node.
+- **Source:** [mmr.js:65](../../blob/master/src/mmr.js#L65) ·
+  **Tests:** `vectors.test.js` ("heightAt and getLeafIndex match the
+  contract's structure").
 
-Two laws the nets paid for — read both before parallel use:
+#### `getChildren(index)`
+- **Role:** the two child positions `[left, right]` of the parent at
+  `index`. `left = index − 2^(h−1)`, `right = index − 1`, where `h` is the
+  parent's height.
+- **Practical use:** walking a proof path; the sign-time functions use it
+  to decide which child is the sibling at each level.
+- **Source:** [mmr.js:79](../../blob/master/src/mmr.js#L79) ·
+  **Tests:** `vectors.test.js` (through the proof walk).
 
-1. **The alignment law (T3b, a negative test):** chunk boundaries must
-   coincide with the binary decomposition of the TOTAL width. A chunk
-   straddling a mountain boundary builds a different structure than the
-   monolithic tree assigns those positions, and the composed root will NOT
-   equal the oracle's. `pyramidFold` honors this by construction; callers
-   handing it custom chunk lists get what they deserve.
-2. **The sign-time law (T5):** proofs are produced by `partialMountain` at
-   GLOBAL positions against the MERGED width's peaks. Chunk-local sibling
-   paths are intermediates only. The merge contributes exactly one sibling
-   per path — the neighbor chunk's summit — so proofs remain worker-local
-   reconstructable even in a parallel build.
+#### `isLeaf(index)`
+- **Role:** true when `index` is a leaf position (height 1).
+- **Practical use:** a convenience predicate; rarely needed directly.
+- **Source:** [mmr.js:89](../../blob/master/src/mmr.js#L89) ·
+  **Tests:** covered through `partialMountain` (see `lemma.test.js`).
 
-## The base-shift discovery (docketed for investigation)
+#### `getSize(width)`
+- **Role:** the total number of node positions in a tree holding `width`
+  leaves: `2·width − popcount(width)` (each peak's shared ancestry saves
+  one slot).
+- **Practical use:** the size of the concept array; the prefix width from
+  which a chunk's position shift is computed (`getSize(prefixWidth)`).
+- **Source:** [mmr.js:93](../../blob/master/src/mmr.js#L93) ·
+  **Tests:** `vectors.test.js` ("width N: size, peaks, root match Solidity
+  exactly").
 
-**Possible prior art, possible novelty — ruled "worth a paper" by the
-director, Dec 23; investigation docketed.**
+#### `getLeafIndex(width)`
+- **Role:** the node position of the leaf with 1-based ordinal `width`.
+- **Practical use:** the position a proof starts from; `leafNode` in a
+  serial blob is `getLeafIndex(window + 1)`.
+- **Source:** [mmr.js:97](../../blob/master/src/mmr.js#L97) ·
+  **Tests:** `vectors.test.js` ("heightAt and getLeafIndex match the
+  contract's structure").
 
-The bulk-build tier's `mergeState` carries a `baseShift` parameter: the
-position lift needed when a merge chain is rooted at global leaf offset
-> 0 (sub-mountains composed *inside* a shifted part of a parallel fold).
-The publishable-sounding shape of the finding:
+#### `numOfPeaks(width)`
+- **Role:** the number of peaks of a tree of `width` leaves — the
+  popcount of `width` (each set bit is one mountain). Returns a BigInt.
+- **Practical use:** structural; the peak count is also the expected
+  length of a `peaks` array.
+- **Source:** [mmr.js:104](../../blob/master/src/mmr.js#L104) ·
+  **Tests:** `vectors.test.js` ("width N: size, peaks, root match Solidity
+  exactly").
 
-- Known results decompose an MMR into power-of-two subtrees **of the
-  whole tree** (RFC 6962 recursion, Polytope's Algorithm 2) — chains
-  rooted at the origin.
-- The proven-by-net statement here is the *lifted* version: chunk-summit
-  grafting is position-frame-sensitive, and the correction is a single
-  additive `getSize(offset)` term on the graft cursor. The commit-history
-  premise (all Dec 22 nets passed with chains at the origin) is itself
-  part of the finding: the standard recursive construction never
-  exercises a chain whose coordinate frame disagrees with its position
-  arguments, because it never merges at nonzero offset.
-- Candidate contribution: a one-parameter generalization of MMR bulk
-  build that supports **arbitrary-offset subtree splicing** with a
-  bit-for-bit guarantee against the sequential oracle — relevant to
-  parallel construction, resume-from-checkpoint mid-mountain, and
-  range-attestation systems.
+#### `getPeakIndexes(width)`
+- **Role:** the node positions of all peaks, leftmost first (the contract's
+  own order).
+- **Practical use:** the safe way to obtain peak positions (never from the
+  fold walk); the positions against which a proof is assembled.
+- **Source:** [mmr.js:114](../../blob/master/src/mmr.js#L114) ·
+  **Tests:** `vectors.test.js` (through every proof).
 
-Investigation owed before any claim: a literature sweep (CT/6962
-implementations, ckb-merkle-mountain-range, polytope multiproofs,
-university theses on parallel MMR) for any prior statement of the
-lifted-graft correction; then a short paper if the field is bare.
+### Hashing
 
-## Credits
+#### `hashLeaf(index, dataHash)`
+- **Role:** the leaf hash `keccak256(abi.encode(index, dataHash))`.
+- **Practical use:** the first step of every proof; the position is mixed
+  in so that a leaf hash cannot be moved to another position.
+- **Source:** [mmr.js:131](../../blob/master/src/mmr.js#L131) ·
+  **Tests:** `vectors.test.js` (all proofs), `lemma.test.js` (oracle
+  builds).
 
-**This library is substantially Wanseob Lim's work.** The dialect — the
-structural math, the hashing tiers, the append and bagging algebra — is a
-JavaScript port of his
-[solidity-mmr](https://github.com/wanseob/solidity-mmr) (MIT, © 2019
-Wanseob Lim), and it remains his construction in a second language. The
-MIT license governs the port accordingly (`LICENSE-MMR`); the full MIT text
-rides in this repository as the law requires.
+#### `hashBranch(index, left, right)`
+- **Role:** the internal-node hash `keccak256(abi.encode(index, left,
+  right))`.
+- **Practical use:** folding a mountain; the position is mixed in so that a
+  subtree cannot be moved to another position.
+- **Source:** [mmr.js:137](../../blob/master/src/mmr.js#L137) ·
+  **Tests:** `vectors.test.js` (all proofs), `lemma.test.js`.
 
-What was added on top, in this repository:
+#### `peakBagging(width, peaks)`
+- **Role:** the root: `keccak256(abi.encode(size, keccak256(abi.encode(size,
+  peaks...))))` where `size = getSize(width)`.
+- **Practical use:** computing the tree's single root value from the peak
+  list; a stored root can be checked against any reassembled peak list.
+- **Source:** [mmr.js:145](../../blob/master/src/mmr.js#L145) ·
+  **Tests:** `vectors.test.js` ("peakBagging(root) == vector root"),
+  `lemma.test.js` T4–T6 (roots of merged states).
 
-- `partialMountain` — the sign-time partial proof (rebuild one mountain,
-  refuse on summit mismatch), not present in the upstream library
-- `climbUpFromLeaf` — the independent re-verifier (producer/consumer
-  inverse check)
-- the lazy `leafAt(i)` core (O(1)-memory proving for derivation-suffixed
-  wallets)
-- the bulk-build tier — `buildChunk`, `mergeState`, `decompose`,
-  `pyramidFold` — parallel MMR construction in this dialect (also not
-  upstream; the graft-a-subtree operation the dialect implies but never
-  exposed). Proven test-first against the incremental oracle; see the two
-  bulk-build laws above.
-- `pack.js`, the test harness, the forge-vector fixture set, and this
-  documentation
+### Sign-time proofs
 
-Those additions are CC0 (see `LICENSE`); everything that makes the MMR an
-MMR is his.
+#### `partialMountain(scheduleData, ordinal, peaks)`
+- **Role:** the proof producer. Rebuilds only the mountain containing
+  `ordinal` from the leaf data and returns `{ leafPosition,
+  summitPosition, summitHash, siblings }`. Throws if the recomputed summit
+  differs from the stored peak (named `peaks[summitIdx]`), rather than
+  emitting a proof that would fail later.
+- **Practical use:** producing an inclusion proof for one leaf; the
+  schedule data may be an array of leaf data hashes, or a function
+  `leafAt(i)` carrying a `.width` property (lazy; O(1) memory — leaves are
+  derived on demand).
+- **Source:** [mmr.js:182](../../blob/master/src/mmr.js#L182) ·
+  **Tests:** `vectors.test.js` (every leaf of every width, field-for-field
+  against the Solidity exporter's proofs);
+  `vectors.test.js` ("a single flipped bit in any hash input is
+  detectable").
 
-## Provenance
+#### `climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPeakHash)`
+- **Role:** the independent re-verifier. Climbs from a leaf up a sibling
+  path (Solidity order) and returns the node it lands on and the position
+  it lands at. It is the inverse of `partialMountain`.
+- **Practical use:** checking a proof before shipping it; the contract's
+  `MMR.inclusionProof` performs the same arithmetic on-chain.
+- **Source:** [mmr.js:257](../../blob/master/src/mmr.js#L257) ·
+  **Tests:** `vectors.test.js` ("every partial proof climbs back to the
+  stored peak (the verify walk)").
 
-Ported from [wanseob/solidity-mmr](https://github.com/wanseob/solidity-mmr)
-(the keccak256 variant, migrated to Solidity ^0.8 upstream), forged and
-pinned in a private workspace during December 2026 before standing on its
-own. The pack encoder (`src/pack.js`) reproduces `solidityPacked` for the
-uint256/bytes32 field shapes the dialect uses.
+### Bulk build
 
-License: the dialect MIT (© 2019 Wanseob Lim, `LICENSE-MMR`); this repo's additions CC0 (`LICENSE`).
+#### `buildChunk(leafData, shift = 0n)`
+- **Role:** fold a slice of leaf data as a standalone tree, with every
+  position argument shifted by `shift`. Returns `{ hashes, width, peaks,
+  root }` where `hashes` maps local positions to hashes.
+- **Practical use:** the unit of parallel construction: a slice folded with
+  `shift = getSize(prefixWidth)` reproduces, node for node, the nodes the
+  monolithic tree assigns those positions (the key lemma, `lemma.test.js`
+  T2–T3a). With `shift = 0n` it is the ordinary sequential fold of the
+  slice.
+- **Source:** [mmr.js:315](../../blob/master/src/mmr.js#L315) ·
+  **Tests:** `lemma.test.js` T1, T2, T3a, T3b (the negative alignment case:
+  a chunk straddling a mountain boundary does not reproduce nodes).
 
+#### `mergeState(width, peaks, summitHash, chunkLeaves, baseShift = 0n)`
+- **Role:** graft one chunk's summit onto a running `(width, peaks)` state,
+  using the contract's own peak-update algebra (the summit plays the part
+  of one oversized leaf). Returns `{ newRoot, newWidth, newPeaks }`.
+- **Practical use:** composing chunk states in a merge chain; `baseShift`
+  lifts the merge cursor into the global position frame when the chain is
+  rooted at a leaf offset greater than zero (`getSize(offset)`); the
+  default `0n` is the origin case.
+- **Source:** [mmr.js:353](../../blob/master/src/mmr.js#L353) ·
+  **Tests:** `lemma.test.js` T4, T4b, T4c (merge chains against the
+  sequential oracle), T7 (the base-shift case), T6b (1,024 merges).
+
+#### `decompose(width)`
+- **Role:** the power-of-two parts of `width`, largest first (its binary
+  expansion).
+- **Practical use:** the default part list of a parallel build; parts of
+  this list automatically satisfy the alignment requirement.
+- **Source:** [mmr.js:431](../../blob/master/src/mmr.js#L431) ·
+  **Tests:** `lemma.test.js` T3a, T6a.
+
+#### `pyramidFold(leafData)`
+- **Role:** the full bulk build in one call: decompose the width, fold each
+  part with the appropriate shift, merge the parts in order. Returns
+  `{ width, peaks, root }`.
+- **Practical use:** the sequential reference for a parallel build;
+  bit-for-bit equal to the incremental append fold over the same leaf
+  order (pinned at width 12,600 and at 1,024-merge composition depth).
+- **Source:** [mmr.js:441](../../blob/master/src/mmr.js#L441) ·
+  **Tests:** `lemma.test.js` T6a ("width 12,600 decomposed fold ==
+  sequential oracle"), T6b ("1,024 merges == sequential oracle").
+
+## Two requirements for parallel use
+
+1. **The alignment requirement (T3b, a negative test):** chunk boundaries
+   must coincide with the binary decomposition of the total width. A chunk
+   that straddles a mountain boundary builds a different structure than the
+   monolithic tree assigns those positions, and the composed root will not
+   equal the sequential root. `pyramidFold` satisfies this by construction;
+   callers supplying their own chunk lists must satisfy it themselves.
+2. **The proof continuity rule (T5):** proofs are produced by
+   `partialMountain` at global positions against the merged width's peaks.
+   Sibling paths local to a chunk are intermediate values only. A merge
+   contributes exactly one sibling to a path — the neighbouring chunk's
+   summit — so proofs remain reconstructable from per-worker data in a
+   parallel build.
+
+## The base-shift correction
+
+`mergeState` takes a fifth parameter, `baseShift`, which shifts the
+position at which the merge cursor places its hashes:
+
+- **What it is.** Every position that `mergeState` derives internally is
+  local arithmetic — positions in a tree that begins at position 1. When
+  the tree a chain describes actually begins at global leaf offset `off`
+  (its first leaf at global position `getSize(off) + 1`), each derived
+  position must be lifted by `getSize(off)`; otherwise each branch hash
+  receives a position from the wrong coordinate frame.
+- **When it matters.** Only when a merge chain is rooted at a leaf offset
+  greater than zero — for example, the sub-mountains of a part of a
+  parallel fold. Chains that start at the origin may omit it (`0n` is the
+  default and reproduces every origin-based test result).
+- **What was observed:** on chains rooted at the origin, merges are
+  correct without the parameter. A chain rooted at a nonzero offset
+  produces correct lower nodes and then, from the first merge onward,
+  nodes that differ from the global tree's. Adding the single term
+  `getSize(offset)` to the cursor reproduces the global tree's nodes
+  exactly. This is pinned in `lemma.test.js` T7: a 16-leaf part at offset
+  32, folded in 8-leaf sub-chunks and merged with `baseShift = getSize(32)`,
+  equals the monolithic origin build's node at position 94 — and the
+  default `0n` does not.
+- **The statement the tests pin:** when `(width, peaks)` is the true tree
+  state at global leaf offset `off`, and `summit` was folded with
+  `buildChunk(_, getSize(off + width))`, then
+  `mergeState(width, peaks, summit, k, getSize(off))` produces the global
+  tree's nodes. Whether this is new, and how it relates to other
+  constructions, has not been investigated here.
