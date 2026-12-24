@@ -1,28 +1,28 @@
-// @serial-mmr/dialect — Merkle Mountain Range in the wanseob/solidity-mmr dialect
+// @serial-mmr/dialect — Merkle Mountain Range in the wanseob/solidity-mmr dialect.
 // Extracted from PQSidecar plugin/src/succession_library.js Section VI
-// (commit a59dcce, branch serial_sign_personal), bit-for-bit pinned against
-// deps/solidity-mmr/contracts/MMR.sol by the forge vectors (11 widths).
-// Provenance and dialect warnings: see README.md.
+// (commit a59dcce, branch serial_sign_personal), and pinned bit-for-bit
+// against deps/solidity-mmr/contracts/MMR.sol by the forge vectors
+// (11 widths). Provenance and dialect notes: see README.md.
 
-// THE THREE LAWS the net taught us — each one paid for in a live bug:
-//   1. numOfPeaks returns BIGINT. A Number counter here explodes getSize
-//      (bigint-number mix).
-//   2. The fold walker's cursor is a LOGICAL pen, not a node position.
+// Three properties of this construction that are easy to get wrong:
+//   1. numOfPeaks returns BIGINT. A Number in its place makes getSize throw
+//      on the BigInt/Number mix.
+//   2. The fold walker's cursor is a logical counter, not a node position.
 //      For width 1 it "walks" to 2 while the true peak position is 1.
 //      Positions always come from getPeakIndexes(width).
-//   3. Leaf DATA entering these folds is ALREADY the data hash
-//      (keccak256(abi.encode(...)) — the wrap Tree.append would do
-//      happens upstream). hashLeaf adds the ONE remaining round. Do not
-//      wrap again: appending a 32-byte hash double-wraps (keccak256(H)
-//      != H) and shifts every vector by one keccak round.
+//   3. Leaf data entering these folds is already the data hash:
+//      keccak256(abi.encode(...)) — the wrap that Tree.append would do
+//      happens upstream. hashLeaf adds the one remaining round. Do not
+//      wrap again: appending a 32-byte hash double-wraps (keccak256(H) != H)
+//      and shifts every vector by one keccak round.
 //
-// SHAPE OF THE DIALECT (what the position numbers mean):
-//   position 1 = leaf 1, 2 = leaf 2, 3 = parent of 1+2, 4 = leaf 3 …
-//   Leaves are appended left-to-right; parents interleave; closed
-//   "mountains" are perfect binary trees whose summits are the peaks.
-//   peakBagging folds the peaks (plus node count) into serialRoot.
+// Shape of the dialect (what the position numbers mean):
+//   position 1 = leaf 1, 2 = leaf 2, 3 = parent of 1+2, 4 = leaf 3, ...
+//   Leaves are appended left to right; parents interleave; completed
+//   "mountains" are perfect binary trees whose roots are the peaks.
+//   peakBagging folds the peaks (and the node count) into the root.
 //
-// FUNCTION MAP (four tiers, in the order a reader needs them):
+// Function map (four groups, in the order a reader needs them):
 //   Structure   — mountainHeight, heightAt, getChildren, isLeaf, getSize,
 //                 getLeafIndex, numOfPeaks, getPeakIndexes
 //   Hashing     — hashLeaf, hashBranch, peakBagging
@@ -30,23 +30,22 @@
 //                 sibling path), climbUpFromLeaf (the independent
 //                 re-verifier: leaf + siblings -> peak)
 //   Bulk build  — buildChunk, mergeState, decompose, pyramidFold
-//                 (parallel construction; the two laws at the tier's
-//                 header below are load-bearing)
+//                 (parallel construction; the two requirements at the
+//                 group's header below are essential)
 // Data conventions: positions and widths are BigInt (accept Number,
-// return BigInt); sibling arrays are in SOLIDITY ORDER — siblings[i] is
-// the sibling at height i+1 going up, matching the contract's
-// getMerkleProof; hashes are 0x-prefixed 32-byte strings.
+// return BigInt); sibling arrays are in the contract's order —
+// siblings[i] is the sibling at height i+1 going up, matching the
+// contract's getMerkleProof; hashes are 0x-prefixed 32-byte strings.
 // ============================================================================
 
-// — Structure tier —
+// — Structure group —
 
-// (module-private helpers: BigInt coercion + keccak shorthand — the hoard's
-// other sections use longer spellings; the MMR math wants terse ones)
+// Module-private helpers: BigInt coercion and keccak shorthand.
 
 import { keccak256 as _keccak } from "ethers";
 import { pack as __pack } from "./pack.js";
 
-// keccak injection point: the dialect needs exactly one hash. Bind K to
+// keccak injection point: the dialect needs exactly one hash. K is bound to
 // the host's keccak (ethers here; any keccak256(hex)->hex suffices).
 const K = (hex) => _keccak(hex);
 const B = (x) => typeof x === "bigint" ? x : BigInt(x);
@@ -72,9 +71,10 @@ export function heightAt(index) {
   return height - Number(peakIndex - reducedIndex);
 }
 
-/// [leftChild, rightChild] node positions of a parent. LEFT is the whole
-/// left-subtree offset, RIGHT is the immediately previous node — the
-/// dialect's signature trick, which is why the 1-based interleaving works.
+/// [leftChild, rightChild] node positions of a parent. The left child is
+/// the root of the whole left subtree (offset 2^(h-1) back); the right
+/// child is the immediately preceding node. This interleaving of parents
+/// among leaves is what the 1-based numbering provides.
 /// Mirrors MMR.sol:361.
 export function getChildren(index) {
   const i = B(index);
@@ -93,24 +93,24 @@ export function isLeaf(index) { return heightAt(B(index)) === 1; }
 export function getSize(width) { return B(width) * 2n - numOfPeaks(width); }
 
 /// Node position of the leaf with 1-based ordinal `width` — this is the
-/// `leafNode` value the blob carries. Mirrors MMR.sol:59.
+/// `leafNode` value a blob carries. Mirrors MMR.sol:59.
 export function getLeafIndex(width) {
   const w = B(width);
   return w % 2n === 1n ? getSize(w) : getSize(w - 1n) + 1n;
 }
 
 /// Number of peaks (= popcount of width; each set bit is one mountain).
-/// Returns BIGINT (law 1). Mirrors MMR.sol:379.
+/// Returns a BIGINT (property 1). Mirrors MMR.sol:379.
 export function numOfPeaks(width) {
   let bits = B(width), n = 0;
   while (bits > 0) { if (bits % 2n === 1n) n++; bits >>= 1n; }
   return BigInt(n);
 }
 
-/// Node positions of all peaks, LEFTMOST first — the contract's own order
-/// (walks i = 255→1; first set bit is the highest mountain), which is also
-/// the order the artifact's `peaks` array is stored in and the blob's
-/// `peaks` array must be laid out in. Mirrors MMR.sol:366.
+/// Node positions of all peaks, leftmost first — the contract's own order
+/// (walks i = 255 down to 1; the first set bit is the highest mountain),
+/// which is also the order a stored `peaks` array is laid out in and the
+/// order a proof's `peaks` array must follow. Mirrors MMR.sol:366.
 export function getPeakIndexes(width) {
   const out = [];
   let size = 0n;
@@ -123,25 +123,25 @@ export function getPeakIndexes(width) {
   return out;
 }
 
-// — Hashing tier —
+// — Hashing group —
 
-/// Index-mixed LEAF hash: keccak256(position ++ data). The position input
+/// Index-mixed leaf hash: keccak256(position ++ data). The position input
 /// is what makes this dialect incompatible with generic MMR libraries.
 /// Mirrors MMR.sol:320.
 export function hashLeaf(index, dataHash) {
   return K(__pack(["uint256", "bytes32"], [B(index), dataHash]));
 }
 
-/// Index-mixed BRANCH hash: keccak256(position ++ left ++ right).
+/// Index-mixed branch hash: keccak256(position ++ left ++ right).
 /// Mirrors MMR.sol:309.
 export function hashBranch(index, left, right) {
   return K(__pack(["uint256", "bytes32", "bytes32"], [B(index), left, right]));
 }
 
 /// The contract's root fold: keccak(size ++ keccak(size ++ peaks)). The
-/// size-prefixed double hash is the one convention NO generic library
-/// shares; it also makes the blob's `width` self-checking (width-in-root).
-/// Mirrors MMR.sol:153.
+/// size-prefixed double hash is the one convention no generic library
+/// shares; it also makes the `width` field of a blob self-checking
+/// (the width is bound into the root). Mirrors MMR.sol:153.
 export function peakBagging(width, peaks) {
   const size = getSize(width);
   return K(__pack(
@@ -150,35 +150,32 @@ export function peakBagging(width, peaks) {
   ));
 }
 
-// — Sign-time tier —
+// — Sign-time group —
 
-/// THE PRODUCER. Rebuild ONLY the mountain containing `ordinal` (1-based
-/// window ordinal), straight from `scheduleData` (the leaf data-hash per
-/// window ordinal; index 0 = window 1) and walk its summit down to the
-/// leaf, collecting the sibling path in Solidity order. No full tree, no
-/// serialRoot contact.
+/// The proof producer. Rebuilds only the mountain containing `ordinal`
+/// (a 1-based window ordinal) from `scheduleData` (the leaf data hash per
+/// window ordinal; index 0 = window 1), and walks its summit down to the
+/// leaf, collecting the sibling path in the contract's order. No full
+/// tree is built and the root is not consulted.
 ///
-/// Refuses to emit a doomed blob (throws instead) when:
+/// Throws instead of returning a proof that would fail later, when:
 ///   - `ordinal` is outside the schedule          ("ordinal out of schedule")
 ///   - `peaks.length` contradicts the schedule    ("stored peaks do not
-///                                                 match schedule width")
+///                                                  match schedule width")
 ///   - recomputed summit != the stored peak       ("recomputed summit ...")
-/// The third guard is the integrity seal: a corrupt schedule record or a
-/// stale peaks array surfaces as a loud refusal at SIGN time, never as a
-/// silent revert at VERIFY time.
+/// The third check is the integrity guard: a corrupt schedule record or a
+/// stale peaks array surfaces as an error at sign time, never as a silent
+/// revert at verify time.
 ///
 /// Returns { leafPosition, summitPosition, summitHash, siblings } —
-/// everything the blob assembler needs except the signature.
+/// everything a blob needs except the signature.
 ///
-/// THE LAZY CORE (Dec 22, lean-artifact era): the leaf-hash tier runs
-/// through a GETTER whose exact identity is up to the caller:
-///   - Array scheduleData → scheduleData[i]      (the old shape; tests)
-///   - Function scheduleData → scheduleData(i)   (LAZY: leaf i's leaf-hash
-///     computed at need, from the artifact's stem xpub — the schedule
+/// The leaf-hash layer runs through a getter whose form is up to the caller:
+///   - array scheduleData    -> scheduleData[i]    (the original shape; tests)
+///   - function scheduleData -> scheduleData(i)    (lazy: leaf i's hash
+///     computed on demand, from the artifact's stem xpub — the schedule
 ///     memory stays an ~1 KB record and the derivation is one CKDpub step)
-/// Memory drops from O(W) to O(1). The 64-second mountain at year width
-/// is deferred to the per-window bundle cache (proofBundleFor), not paid
-/// per sign.
+/// Memory drops from O(W) to O(1).
 export function partialMountain(scheduleData, ordinal, peaks) {
   const isFn = typeof scheduleData === "function";
   const width = isFn ? null : scheduleData.length;
@@ -193,7 +190,7 @@ export function partialMountain(scheduleData, ordinal, peaks) {
   if (peaks && peaks.length !== peakIndexes.length)
     throw new Error("stored peaks do not match schedule width");
 
-  // which peak covers `ordinal`, and how many leaves sit left of it
+  // which peak covers `ordinal`, and how many leaves sit to the left of it
   let summitIdx = -1, leavesBefore = 0;
   for (let i = 0; i < peakIndexes.length; i++) {
     const h = heightAt(peakIndexes[i]);
@@ -211,7 +208,7 @@ export function partialMountain(scheduleData, ordinal, peaks) {
   for (let j = lo; j <= P; j++) if (heightAt(j) === 1) leafPositions.push(j);
   const targetPos = leafPositions[ordinal - 1 - leavesBefore];
 
-  // THE LEAF GETTER (lazy core): never materializes the schedule
+  // the leaf getter: never materializes the schedule
   const leafDataAt = isFn ? scheduleData : (i) => scheduleData[i];
 
   // fold bottom-up: compute every node of the mountain
@@ -246,28 +243,26 @@ export function partialMountain(scheduleData, ordinal, peaks) {
   return { leafPosition: targetPos, summitPosition: P, summitHash, siblings };
 }
 
-/// THE RE-VERIFIER. Climb back UP from leaf `leafOrdinal` using ONLY the
-/// `siblings` path — the JS twin of MMR.inclusionProof's "summit hash
-/// climbing up again", and the same arithmetic the dapp's verify button
-/// relies on the contract to run. With honest inputs, the climb lands on
-/// `expectedPeakHash` at its node position. This exists so the plugin can
-/// self-check a blob before shipping it, and so tests can prove producer
-/// and verifier are inverses. Siblings must be in Solidity order (see
-/// partialMountain).
+/// The independent re-verifier. Climbs up from leaf `leafOrdinal` using
+/// only the `siblings` path — the same arithmetic as the contract's
+/// MMR.inclusionProof and as the dapp's verify button. With correct
+/// inputs, the climb lands on `expectedPeakHash` at its node position.
+/// This exists so a client can self-check a proof before shipping it, and
+/// so tests can prove the producer and the verifier are inverses. Siblings
+/// must be in the contract's order (see partialMountain).
 export function climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPeakHash) {
   let cursorIndex = getLeafIndex(leafOrdinal);
   let node = hashLeaf(cursorIndex, leafDataHash);
   // climb: at each step the parent's position is determined by the height.
   //
-  // THE PARENT LAW (Dec 25, the seal's linear scan removed): the old loop
-  // walked j = cursorIndex + 1, +1, … until heightAt(j) > height — for a
-  // leaf deep in a 2^20 mountain that is hundreds of thousands of BigInt
-  // heightAt calls per level (ordinal 465: 21.5 s in the page; a luckier
-  // ordinal: 2 ms). But the parent is arithmetic: a parent of height h+1
-  // at position p has children [p − 2^h, p − 1] (getChildren), so a node at
-  // cursor c (height h) is either its LEFT child (p = c + 2^h) or its
-  // RIGHT child (p = c + 1). Which one is decided by one height test: the
-  // left possibility is the one whose height IS h+1. O(1) per level.
+  // The parent of a node is arithmetic. A parent of height h+1 at position p
+  // has children [p - 2^h, p - 1] (getChildren), so a node of height h at
+  // cursor c is either the left child (p = c + 2^h) or the right child
+  // (p = c + 1). Which one is decided by one height test: the left
+  // possibility is the one whose height IS h+1. O(1) per level.
+  // (The earlier loop walked j = cursorIndex + 1, +2, ... until
+  // heightAt(j) > height — for a leaf deep in a 2^20 mountain that is
+  // hundreds of thousands of BigInt heightAt calls per level.)
   let height = 1; // we start at the leaf
   for (let i = 0; i < siblings.length; i++) {
     const maybeLeft = cursorIndex + (1n << BigInt(height));
@@ -281,33 +276,33 @@ export function climbUpFromLeaf(leafOrdinal, leafDataHash, siblings, expectedPea
   return { node, cursorIndex };
 }
 
-// — Bulk-build tier (the fold pyramid, Dec 22 sitting) —
+// — Bulk-build group —
 //
-// The parallel mine's mathematics, promoted from test/lemma.test.js where
-// it was proven test-first. Four exports:
+// The parallel construction's mathematics, promoted from test/lemma.test.js
+// where it was proven test-first. Four exports:
 //   buildChunk  — fold a leaf slice standalone, with the position shift of
 //                 the prefix that will precede it (chunk fold = local + shift)
 //   mergeState  — graft one chunk's summit onto a running (width, peaks)
-//                 state, through the contract's own peakUpdate algebra.
+//                 state, through the contract's own peak-update algebra.
 //                 Takes baseShift: the position lift of the chain's first
-//                 leaf (0 at the world's origin — the Dec 22 nets' hidden
-//                 premise; REQUIRED nonzero for chains inside a shifted
-//                 part — the Dec 23 base-shift discovery, below)
+//                 leaf (0 at the origin; required nonzero for chains inside
+//                 a shifted part — see the base-shift section below)
 //   decompose   — width -> its power-of-two parts, largest first
 //   pyramidFold — full bulk build: decompose, fold chunks, merge the chain
 //
-// THE ALIGNMENT LAW (lemma.test.js T3b): chunk boundaries must coincide
-// with the binary decomposition of the TOTAL width. A chunk straddling a
-// mountain boundary builds a different structure than the monolithic tree
-// assigns those positions — the composed root will NOT equal the oracle's.
-// pyramidFold honors this by construction (each part IS a power of two in
-// the expansion); callers hand-rolling chunk lists get what they deserve.
+// THE ALIGNMENT REQUIREMENT (lemma.test.js T3b): chunk boundaries must
+// coincide with the binary decomposition of the TOTAL width. A chunk
+// straddling a mountain boundary builds a different structure than the
+// monolithic tree assigns those positions — the composed root will NOT
+// equal the sequential root. pyramidFold satisfies this by construction
+// (each part is a power of two in the expansion); callers supplying their
+// own chunk lists must satisfy it themselves.
 //
-// THE SIGN-TIME LAW (T5's red): proofs are produced by partialMountain at
-// GLOBAL positions against the MERGED width's peaks. Chunk-local sibling
+// THE PROOF CONTINUITY RULE (T5): proofs are produced by partialMountain at
+// global positions against the MERGED width's peaks. Chunk-local sibling
 // paths are intermediates only. The merge contributes exactly one sibling
-// per path — the neighbor chunk's summit — so proofs remain worker-local
-// reconstructable (see lemma.test.js T5).
+// per path — the neighbouring chunk's summit — so proofs remain
+// reconstructable from per-worker data (see lemma.test.js T5).
 
 /// Fold a slice of leaf data standalone. `shift` = getSize(prefixWidth):
 /// every position ARGUMENT is shifted into global space; KEYS stay local.
@@ -346,54 +341,48 @@ export function buildChunk(leafData, shift = 0n) {
   return { hashes, width: BigInt(width), peaks, root: peakBagging(width, peaks) };
 }
 
-/// Graft one chunk onto a running state. `peaks` MSB-first, `summitHash`
-/// the chunk's summit (global-shifted), `chunkLeaves` its leaf count.
-/// The chunk summit plays ONE oversized leaf in the contract's peakUpdate
+/// Graft one chunk onto a running state. `peaks` are ordered most
+/// significant bit first, `summitHash` is the chunk's summit (already
+/// shifted into global positions), `chunkLeaves` its leaf count. The
+/// chunk summit plays one oversized leaf in the contract's peak-update
 /// loop — the same algebra SerialRootBuilder.computeRoot runs per append.
 export function mergeState(width, peaks, summitHash, chunkLeaves, baseShift = 0n) {
   // ============================================================================
-  // THE BASE-SHIFT DISCOVERY (Dec 23 sitting — the day the merge algebra met
-  // a chain not rooted at the world's origin).
+  // THE BASE-SHIFT CORRECTION.
   //
-  // WHAT baseShift IS: the position lift for this merge chain's "virtual
-  // leaf 1" — getSize(globalLeafOffset) of the FIRST leaf of the chunk
-  // sequence this state has accumulated. Every position this function
-  // derives internally is getLeafIndex/getSize LOCAL arithmetic (positions
-  // in a tree that begins at 1); when that tree actually begins at global
-  // position getSize(OFF)+1, every derived position must be lifted by
-  // getSize(OFF) or each hashBranch receives a position mix from the wrong
-  // coordinate frame.
+  // What baseShift is: the position lift for the first leaf of the chunk
+  // sequence this state has accumulated — getSize(globalLeafOffset) of
+  // that first leaf. Every position this function derives internally is
+  // getLeafIndex/getSize LOCAL arithmetic (positions in a tree that begins
+  // at 1); when that tree actually begins at global position
+  // getSize(OFF) + 1, every derived position must be lifted by getSize(OFF)
+  // or each hashBranch receives a position from the wrong coordinate frame.
   //
-  // WHY IT WAS INVISIBLE: mergeState was born (Dec 22) and proven
-  // (lemma.test.js T4/T4b/T4c, T6a/T6b) exclusively on chains starting at
-  // leaf offset 0 — the coordinator's parts list, the decomposition
-  // sweeps. Every passing net shared one hidden premise: chain root ==
-  // global root of position space. baseShift = 0n is the default and
-  // reproduces every pinned byte of those nets — NOTHING moves.
+  // Why it stayed hidden: mergeState was first tested exclusively on chains
+  // starting at leaf offset 0 (lemma.test.js T4/T4b/T4c, T6a/T6b) — the
+  // coordinator's parts list, the decomposition sweeps. Every passing test
+  // shared one unstated premise: the chain's root is the origin of position
+  // space. baseShift = 0n is the default and reproduces every result of
+  // those tests.
   //
-  // HOW IT WAS FOUND (the foldRange net, Dec 23): the memory law's
-  // sub-chunk folding sent a worker into the 12,600-width shape, part 2
-  // (4,096 leaves at global offset 8,192), folded in 1,024-leaf
-  // sub-mountains. Sub-chunk 1's summit matched the true tree. The merged
-  // summit after sub-chunk 2 did not — and never recovered: 3 of 4
-  // sub-merges computed graft-node positions one sub-tree too low (at
-  // 8,192's frame, getLeafIndex(2048)=4095-ish instead of
-  // getSize(8192)+4095=16383-ish), so every subsequent level mixed the
-  // WRONG position into hashBranch. A four-arrangement probe (shift
-  // placements × merge modes) eliminated the innocent explanations; the
-  // decisive one-line variant — lift the cursor by getSize(OFF) —
-  // reproduced the true mountain summit bit-for-bit.
+  // How it was observed: folding a part of a wider tree — 4,096 leaves at
+  // global offset 8,192, in 1,024-leaf sub-mountains — the first
+  // sub-chunk's summit matched the true tree, but the merged summit after
+  // the second sub-chunk did not, and never recovered: the graft nodes
+  // were placed in a frame one sub-tree too low (local
+  // getLeafIndex(2048)-ish positions instead of getSize(8192) plus that),
+  // so every later level mixed the wrong position into hashBranch. Lifting
+  // the cursor by getSize(OFF) reproduced the true summit bit for bit.
   //
-  // THE LAW THIS WRITES DOWN: T4's equality holds for chains rooted at
-  // position-space origin; the general law is:
+  // The statement the tests pin (lemma.test.js T7):
   //
   //   mergeState(w, peaks, summit, k, getSize(off)) ==
   //     the true tree's nodes, whenever (w, peaks) is the true prefix
   //     state at global leaf offset `off` and `summit` was folded with
   //     buildChunk(_, getSize(off + w)).
   //
-  // Callers at the origin may omit baseShift. Callers inside a shifted
-  // part MUST pass it — and the proof-continuity property (T5) extends
+  // Callers at the origin may omit baseShift. Callers inside a shifted part
+  // must pass it — and the proof-continuity property (T5) extends
   // unchanged: the summit remains the single cross-boundary sibling.
   // ============================================================================
   const peakMap = new Array(255).fill(null);
@@ -415,7 +404,7 @@ export function mergeState(width, peaks, summitHash, chunkLeaves, baseShift = 0n
     const peakRef = 1n << BigInt(height - 1);
     const prevPeakExist = (w & peakRef) !== 0n;
     const nextPeakExist = (newWidth & peakRef) !== 0n;
-    cursorIndex += 1n; // each level's node is one higher (the increment the probe missed)
+    cursorIndex += 1n; // each level's node is one position higher
     if (prevPeakExist) cursorNode = hashBranch(cursorIndex, peakMap[bitIndex], cursorNode);
     if (nextPeakExist) { if (!prevPeakExist) peakMap[bitIndex] = cursorNode; obtained = true; }
     else peakMap[bitIndex] = null;

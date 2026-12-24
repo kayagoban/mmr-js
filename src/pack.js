@@ -1,6 +1,6 @@
-// pack.js — the packed-encoder, extracted (solidityPacked semantics:
-// per-element tight packing, no padding). Tested in vectors.test.js via
-// the forge vectors themselves.
+// pack.js — the packed encoder (solidityPacked semantics: each element
+// is packed tightly, no padding). Tested in vectors.test.js through the
+// forge vectors themselves.
 
 export function pack(types, values) {
   let out = "";

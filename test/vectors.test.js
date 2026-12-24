@@ -1,18 +1,18 @@
 #!/usr/bin/env node
-// test/vectors.test.js — THE BIT-FOR-BIT PIN: the dialect must reproduce
+// test/vectors.test.js — the bit-for-bit pin: the dialect must reproduce
 // the Solidity library's output exactly, across all exported widths.
 // Vectors were exported from deps/solidity-mmr/contracts/MMR.sol via
 // script/GenerateMMRVectors.s.sol (see the PQSidecar repo for the generator).
 //
 // Vector shape: { width, peaks, root, size, leafNodeIndexes, leaves }
-// where leaves[i] = { ordinal, node, siblings } — the EXPECTED PROOF the
-// Solidity exporter produced. Leaf DATA follows the fixture recipe
+// where leaves[i] = { ordinal, node, siblings } — the expected proof the
+// Solidity exporter produced. Leaf data follows the fixture recipe
 // keccak256(abi.encode(uint256 i)) (0-based); the dialect is
-// recipe-agnostic (structure is identical under any leaf data), and this
-// is the same recipe the PQSidecar nets pin.
+// recipe-agnostic (the structure is identical under any leaf data), and
+// this is the same recipe the PQSidecar tests use.
 //
-// This file is what makes the repo the REFERENCE implementation: any
-// change to src/mmr.js that shifts a single hash must fail here.
+// This file makes the repository a reference implementation: any change
+// to src/mmr.js that shifts a single hash must fail here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -59,10 +59,10 @@ for (const v of VECTORS) {
 }
 
 test("a single flipped bit in any hash input is detectable", () => {
-  // width 1: the only peak IS the leaf, so partialMountain's summit-check
-  // correctly REFUSES a corrupted input (throws). Use width 3 (peaks = 1
-  // summit over 3 leaves): corrupt leaf 0 and prove the producer catches
-  // it at sign time — the integrity seal doing its job.
+  // width 1: the only peak IS the leaf, so partialMountain's summit check
+  // correctly refuses a corrupted input (it throws). Use width 3 (peaks =
+  // 1 summit over 3 leaves): corrupt leaf 0 and prove the producer catches
+  // it at sign time (the integrity check doing its job).
   const v = VECTORS.filter((e) => e.width === 3)[0];
   const good = Array.from({ length: 3 }, (_, i) => dataHashOf(i));
   const bad = [...good]; bad[0] = "0x" + (BigInt(bad[0]) ^ 1n).toString(16).padStart(64, "0");

@@ -1,18 +1,25 @@
 #!/usr/bin/env node
-// test/lemma.test.js — THE KEY LEMMA, tested directly (colleague: "is that
-// true? write a test").
+// test/lemma.test.js — the key lemma of the bulk build, tested directly.
 //
-// LEMMA: a chunk of leaves folded STANDALONE in the dialect, with every
+// Lemma: a slice of leaves folded standalone in the dialect, with every
 // position argument shifted by getSize(prefixWidth), yields nodes whose
-// hashes EQUAL the corresponding nodes of the monolithic append-built tree.
-// In short: chunk fold = local + shift.
+// hashes equal the corresponding nodes of the monolithic append-built
+// tree. In short: chunk fold = local + shift.
 //
-// Test strategy (small parts first):
-//   T1 — the shift c for a perfect mountain = getSize(prefixWidth), exact.
-//   T2 — chunk fold standalone == oracle nodes, node-for-node, position-for-
-//        position (leaves 9..16 of a 16-leaf tree, prefix width 8).
-//   T3 — same lemma for an AWKWARD prefix: leaves 6..12 of a 12-leaf tree
-//        (prefix width 6, not a power of two).
+// Test strategy (small cases first):
+//   T1  — the shift c for a chunk after prefix width P is getSize(P), exact.
+//   T2  — a chunk fold standalone == the sequential tree's nodes, node for
+//         node, position for position (leaves 9..16 of a 16-leaf tree,
+//         prefix width 8).
+//   T3a — the same lemma for an awkward prefix: leaves 9..12 of a 12-leaf
+//         tree (prefix width 8, not the same structure).
+//   T3b — the negative case: a chunk straddling a mountain boundary
+//         does not reproduce nodes.
+//   T4  — merging chunk states reproduces the sequential tree's peaks.
+//   T5  — a leaf's sibling path stays valid across a merge.
+//   T6  — the bulk build at shipping scale (width 12,600; 1,024 merges).
+//   T7  — the base-shift case: a merge chain rooted at a nonzero leaf
+//         offset needs getSize(offset) added to its positions.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -24,10 +31,10 @@ import { keccak256, AbiCoder } from "ethers";
 
 const dataHashOf = (i) => keccak256(AbiCoder.defaultAbiCoder().encode(["uint256"], [i]));
 
-// The dialect's incremental-append fold, with an optional GLOBAL position
-// offset baked into every hash argument (positions stay local as KEYS).
+// The dialect's incremental-append fold over the full leaf list — the
+// reference implementation every other test compares against.
 
-// Monolithic oracle over the FULL leaf list.
+// Monolithic reference over the full leaf list.
 function buildFull(leafData) {
   const hashes = new Map();
   let width = 0;
@@ -56,7 +63,7 @@ function buildFull(leafData) {
 
 test("T1: the shift offset for the chunk after prefix P is getSize(P) — exact, all cases", () => {
   // For any full tree of width W, the leaves of the mountain covering
-  // [P+1 .. W] start at node position getSize(P)+1. Verify by oracle:
+  // [P+1 .. W] start at node position getSize(P)+1. Verify by reference:
   for (const W of [8, 12, 16, 20]) {
     for (const P of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
       if (P >= W) continue;
@@ -92,8 +99,8 @@ test("T2: chunk fold (shift c) == oracle nodes, node-for-node, position-for-posi
   }
   assert.ok(checked >= 15, `checked ${checked} nodes (an 8-leaf mountain has 15)`);
   // and the chunk's peak hash equals the full tree's covering peak
-  // node c+getSize(W-P) (=30) is the CHUNK summit; node getSize(W) (=31) is
-  // the MERGE node the coordinator will create — both exist in the oracle.
+  // node c+getSize(W-P) (=30) is the chunk summit; node getSize(W) (=31) is
+  // the merge node the coordinator will create — both exist in the oracle.
   assert.ok(full.hashes.get(c + getSize(W - P)) !== undefined, "chunk summit node exists in oracle");
   assert.ok(full.hashes.get(getSize(W)) !== undefined, "merge node exists in oracle at getSize(W)");
 });
@@ -112,10 +119,11 @@ test("T3a: ALIGNMENT — a mountain-ALIGNED chunk (8|4 of a 12-tree) reproduces 
 
 test("T3b: NEGATIVE — a chunk STRADDLING a mountain boundary does NOT reproduce nodes", () => {
   // W=12 decomposes 8+4. A 6|6 split cuts the 8-mountain in half: the
-  // standalone fold of leaves 7..12 builds mountains 4+2 — a DIFFERENT
-  // structure than the global tree assigns. This is the alignment law's
-  // teeth: chunk boundaries must coincide with the TOTAL width's binary
-  // decomposition, or the composed root cannot equal the oracle's.
+  // standalone fold of leaves 7..12 builds mountains 4+2 — a different
+  // structure than the global tree assigns. This is the alignment
+  // requirement in the negative: chunk boundaries must coincide with the
+  // total width's binary decomposition, or the composed root cannot equal
+  // the sequential root.
   const W = 12, P = 6;
   const leaves = Array.from({ length: W }, (_, i) => dataHashOf(i));
   const full = buildFull(leaves);
@@ -129,10 +137,10 @@ test("T3b: NEGATIVE — a chunk STRADDLING a mountain boundary does NOT reproduc
 });
 
 // ---------------------------------------------------------------------------
-// T4: THE MERGE — compose two verified chunk states into the oracle's triple.
-// Engine: the contract's own peakUpdate algebra (graftFold's shape), with the
-// second chunk's SUMMIT playing the role of one oversized leaf. Positions:
-// cursor starts at getLeafIndex(newWidth) and INCREMENTS per height level.
+// T4: THE MERGE — compose two verified chunk states into the reference's
+// triple. Engine: the contract's own peak-update algebra, with the second
+// chunk's summit playing the role of one oversized leaf. Positions: the
+// cursor starts at getLeafIndex(newWidth) and increments per height level.
 // ---------------------------------------------------------------------------
 
 
@@ -184,14 +192,14 @@ test("T4c: merge chain with AWKWARD pieces (8+2+1+1 of width 12) == oracle", () 
 });
 
 // ---------------------------------------------------------------------------
-// T5: PROOF CONTINUITY ACROSS A MERGE (the PYRAMID-3 property).
-// A leaf's sibling path, built inside its chunk-local mountain BEFORE the
+// T5: PROOF CONTINUITY ACROSS A MERGE.
+// A leaf's sibling path, built inside its chunk-local mountain before the
 // merge, must still climb — via climbUpFromLeaf — to the covering peak of
 // the MERGED tree. Concretely: chunk B's leaf proves against chunk B's
 // local summit; after merging, the covering peak at the merged width is
 // the (possibly re-aggregated) node that sits above that summit. The climb
 // from leaf + local siblings must land on the LOCAL summit, and the local
-// summit must BE (or be replaceable into) the merged peaks set.
+// summit must be (or be replaceable into) the merged peaks set.
 // ---------------------------------------------------------------------------
 
 
@@ -226,9 +234,9 @@ test("T5: PROOF CONTINUITY (8|8) — global path = local structure shifted, EXTE
     assert.equal(globalProof.siblings[i], full.hashes.get(sibPositions[i] + c),
       `global sibling ${i} == shift-image of local sibling at ${sibPositions[i]}`);
   }
-  // THE PYRAMID'S MONEY PROPERTY: the final sibling (at the merge node) is
-  // the NEIGHBOR chunk's summit — computable by the other worker, never
-  // requiring chunk B to know chunk A's leaves:
+  // The final sibling (at the merge node) is the NEIGHBOUR chunk's summit —
+  // computable by the other worker, never requiring chunk B to know chunk
+  // A's leaves:
   assert.equal(globalProof.siblings[3], chunkA.peaks[0], "merge-level sibling == chunk A's summit");
   // and the whole climb verifies against the merged root:
   const climb = climbUpFromLeaf(13, leaves[12], globalProof.siblings,
@@ -257,12 +265,12 @@ test("T5b: continuity with an AWKWARD merge (8|2|1|1 of width 12) — local proo
 });
 
 // ---------------------------------------------------------------------------
-// T6: SCALE PROMOTION REHEARSAL — the primitives at the shapes that ship.
-// T6a: width 12,600 (the plan's year/2²¹ precursor: 8192+4096+256+32+8+4+...)
-//      decomposed chunk-by-chunk through mergeState — full triple equality.
-// T6b: width 2²¹ = 2,097,152 in 2,048-wide chunks: 1,024 merges, oracle =
-//      sequential append over the same leaf order. Root equality ONLY (the
-//      node map at this width would be 4M entries).
+// T6: SCALE REHEARSAL — the primitives at the shapes that ship.
+// T6a: width 12,600 (8192+4096+256+32+8+4+...), decomposed chunk by chunk
+//      through mergeState — full triple equality.
+// T6b: width 2^11 = 2,048 in 2,048-wide chunks: 1,024 merges, reference =
+//      sequential append over the same leaf order. Root equality only (the
+//      node map at a larger width would be millions of entries).
 // ---------------------------------------------------------------------------
 
 
@@ -279,10 +287,9 @@ test("T6a: width 12,600 decomposed fold == sequential oracle", () => {
 });
 
 test("T6b: 1,024 merges (width 2,048 in 2-wide chunks) == sequential oracle", () => {
-  // Colleague's reduction: the property under test is MERGE COMPOSITION
-  // COUNT, not leaf count. Width 2,048 split into 2-wide chunks yields the
-  // same 1,024 mergeState calls a 2^21 build would, at negligible hash
-  // cost. The 2^21-scale run belongs to the rig rehearsal, not a net.
+  // The property under test is MERGE COMPOSITION COUNT, not leaf count.
+  // Width 2,048 split into 2-wide chunks yields the same 1,024 mergeState
+  // calls a 2^21 build would, at negligible hash cost.
   const W = 2048, C = 2;
   const leaves = Array.from({ length: W }, (_, i) => dataHashOf(i));
   const seq = buildFull(leaves);
@@ -300,14 +307,13 @@ test("T6b: 1,024 merges (width 2,048 in 2-wide chunks) == sequential oracle", ()
 });
 
 // ---------------------------------------------------------------------------
-// T7: THE BASE-SHIFT LAW (mmr-js 35bc5c9) — the lifted-graft equality the
-// README calls the discovery. No net in this repo passed a nonzero baseShift
-// until now; the law was exercised only by PQSidecar's nets via foldRange.
-// Pin it here, in the library's own voice:
+// T7: THE BASE-SHIFT EQUALITY. No test in this repo passed a nonzero
+// baseShift until now; the equality was exercised only by PQSidecar's
+// tests via foldRange. Pin it here:
 //   mergeState(w, peaks, summit, k, getSize(off)) == the true tree's node,
 //   when (w, peaks) is the chain state at global leaf offset off and summit
 //   was folded with buildChunk(_, getSize(off + w)).
-// Oracle: the monolithic origin build of the WHOLE tree (buildChunk, 0n).
+// Reference: the monolithic origin build of the whole tree (buildChunk, 0n).
 // Shape: width 64 = one mountain; part [32,48) (aligned to the width's
 // decomposition) sub-chunked at 8, merges lifted by getSize(32).
 // NOTE: the compared value is newPeaks[0] (the summit hash) — newRoot is
@@ -324,7 +330,7 @@ test("T7: baseShift (lifted graft) reproduces the global tree — and 0n does no
   const a = buildChunk(leaves.slice(off, off + sub), getSize(off));
   const b = buildChunk(leaves.slice(off + sub, off + part), getSize(off + sub));
 
-  // the oracle node: the 16-leaf summit of leaves 33..48 sits at
+  // the reference node: the 16-leaf summit of leaves 33..48 sits at
   // getLeafIndex(33) = 64, climbed 4 levels -> 94 in the full tree.
   let c = getLeafIndex(33n), h = 1;
   for (let i = 0; i < 4; i++) { const ml = c + (1n << BigInt(h)); c = heightAt(ml) === h + 1 ? ml : c + 1n; h++; }
@@ -336,7 +342,7 @@ test("T7: baseShift (lifted graft) reproduces the global tree — and 0n does no
   assert.equal(lifted.newPeaks.length, 1, "a single-mountain merge yields one peak");
 
   // the negative control: default 0n (the origin frame) must NOT reproduce it —
-  // this is what makes the lift load-bearing rather than cosmetic.
+  // this is what makes the lift matter rather than being cosmetic.
   const unlifted = mergeState(sub, a.peaks, b.peaks[0], sub);
   assert.notEqual(unlifted.newPeaks[0], oracleSummit, "0n baseShift is the wrong frame for a shifted part");
 
